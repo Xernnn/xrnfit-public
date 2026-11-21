@@ -1,0 +1,6 @@
+{"today": "2026-11-15", "steps": 4321,
+ "sleep": {"day": "2026-11-15", "start": "2026-11-14T23:10:00+11:00", "end": "2026-11-15T06:40:00+11:00",
+           "minutes": 412, "source": "gadgetbridge", "stages": [{"start": "2026-11-15T00:00:00+11:00", "end": "2026-11-15T00:00:00+11:00", "stage": "light"}]},
+ "heartRate": {"latest": {"at": "2026-11-15T16:02:00+11:00", "bpm": 72}, "resting": 56},
+ "weight": {"at": "2026-11-15T07:05:00+11:00", "kg": 72.35, "impedance": 512},
+ "held": {"steps": 2911, "heartRate": 86400, "sleep": 120, "weight": 40, "first": "2026-06-12", "last": "2026-11-15"}}

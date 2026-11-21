@@ -1,0 +1,47 @@
+# Gradle / Kotlin build output and caches
+.gradle/
+build/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Machine-specific: Android SDK location
+local.properties
+
+# Built apps and signing keys
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Secrets, logs, heap dumps
+.env
+.env.*
+*.log
+*.hprof
+
+# IDE / editor / OS
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Planning notes: kept locally, not published
+brainstorm-*.md
+
+# Python (server/)
+__pycache__/
+
+# Packed browser extension (scripts/pack-extension.sh)
+dist/
+
+# The MiSans download the fonts in app/src/main/res/font were taken from
+MiSans_Latin.zip
+
+# Health exports from the old apps: personal data, never in git
+takeout-*.zip
+*.csv
+/exports/

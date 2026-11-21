@@ -1,0 +1,6 @@
+{"from": "2026-11-14", "to": "2026-11-15", "days": [
+  {"date": "2026-11-14", "steps": 8123,
+   "sleep": {"minutes": 412, "deep": 80, "light": 250, "rem": 60, "awake": 22, "asleep": 0,
+             "start": "2026-11-13T23:10:00+11:00", "end": "2026-11-14T06:54:00+11:00"},
+   "heartRate": {"min": 48, "avg": 71, "max": 152, "resting": 56}, "weightKg": 72.3},
+  {"date": "2026-11-15", "steps": null, "sleep": null, "heartRate": null, "weightKg": null}]}

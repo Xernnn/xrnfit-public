@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The status bar's icon: the heart alone. Android tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:pathData="M50,88 C26,72 8,58 8,38 C8,24 18,14 31,14 C40,14 46,19 50,26 C54,19 60,14 69,14 C82,14 92,24 92,38 C92,58 74,72 50,88 Z"
+        android:fillColor="#FFFFFF" />
+</vector>

@@ -1,0 +1,3 @@
+{"from": "2025-11-16", "to": "2026-11-15", "weighings": [
+  {"at": "2026-11-15T07:05:00+11:00", "kg": 72.35, "impedance": 512, "source": "xrnfit-scale"},
+  {"at": "2026-06-20T07:30:00+10:00", "kg": 74.1, "source": "import-renpho"}]}

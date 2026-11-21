@@ -1,0 +1,45 @@
+{"t": 0.0, "kind": "waiting", "address": "00:00:5E:00:53:01", "seconds": 600.0}
+{"t": 31.402, "kind": "advert", "name": "QN-Scale", "rssi": -52, "services": ["0000ffe0-0000-1000-8000-00805f9b34fb"], "manufacturer": {}}
+{"t": 32.72, "kind": "connected"}
+{"t": 32.72, "kind": "char", "service": "0000ae00-0000-1000-8000-00805f9b34fb", "char": "0000ae02-0000-1000-8000-00805f9b34fb", "props": ["notify"]}
+{"t": 32.72, "kind": "char", "service": "0000ae00-0000-1000-8000-00805f9b34fb", "char": "0000ae01-0000-1000-8000-00805f9b34fb", "props": ["write-without-response"]}
+{"t": 32.72, "kind": "char", "service": "00001800-0000-1000-8000-00805f9b34fb", "char": "00002a00-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000180a-0000-1000-8000-00805f9b34fb", "char": "00002a25-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000180a-0000-1000-8000-00805f9b34fb", "char": "00002a23-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000180a-0000-1000-8000-00805f9b34fb", "char": "00002a29-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000180a-0000-1000-8000-00805f9b34fb", "char": "00002a26-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000180f-0000-1000-8000-00805f9b34fb", "char": "00002a19-0000-1000-8000-00805f9b34fb", "props": ["read"]}
+{"t": 32.72, "kind": "char", "service": "0000fff0-0000-1000-8000-00805f9b34fb", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "props": ["notify"]}
+{"t": 32.72, "kind": "char", "service": "0000fff0-0000-1000-8000-00805f9b34fb", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "props": ["write-without-response", "write"]}
+{"t": 32.979, "kind": "subscribed", "char": "0000fff1-0000-1000-8000-00805f9b34fb"}
+{"t": 33.069, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x12", "hex": "12 12 ff 01 53 00 5e 00 00 03 17 14 00 01 05 9f 30 d8", "factor": 10.0}
+{"t": 33.159, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "13 09 ff 01 10 00 00 00 2c", "response": true}
+{"t": 33.249, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "02 de e5 46 31", "response": true}
+{"t": 33.294, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x14", "hex": "14 0b ff 00 00 01 00 00 00 00 1f"}
+{"t": 33.384, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "20 08 ff df e5 46 31 62", "response": true}
+{"t": 33.474, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x21", "hex": "21 06 ff 01 3d 64"}
+{"t": 33.564, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "a0 0d 04 fe 00 00 00 00 00 00 00 00 af", "response": true}
+{"t": 33.654, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "a0 0d 02 01 00 08 00 21 06 b8 04 02 9d", "response": true}
+{"t": 33.744, "kind": "sent", "char": "0000fff2-0000-1000-8000-00805f9b34fb", "hex": "22 06 ff 00 03 2a", "response": true}
+{"t": 33.744, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0xa1", "hex": "a1 06 04 fe 01 aa"}
+{"t": 33.744, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0xa1", "hex": "a1 06 02 01 01 ab"}
+{"t": 33.744, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 00 1e 69 00 00 00 00 00 00 a5", "weight_orig_be34": 25.6, "stable_b5": 30, "r1_be67": 26880, "r2_be89": 0, "weight_es30m_be56": 778.5, "stable_b4": 0}
+{"t": 34.059, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x23", "hex": "23 13 ff 01 01 f0 c3 34 44 31 04 51 02 08 01 fc 00 00 ef", "stored_weight_be1011": 11.05, "stored_secs_le69": 826553539, "stored_r1_le1314": 264}
+{"t": 34.509, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x23", "hex": "23 13 ff 00 00 00 d5 e5 46 31 00 00 00 00 00 00 00 00 66", "stored_weight_be1011": 0.0, "stored_secs_le69": 826729941, "stored_r1_le1314": 0}
+{"t": 35.004, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 01 1e a5 00 00 00 00 00 00 e2", "weight_orig_be34": 25.7, "stable_b5": 30, "r1_be67": 42240, "r2_be89": 0, "weight_es30m_be56": 784.5, "stable_b4": 1}
+{"t": 35.499, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 01 1e a5 00 00 00 00 00 00 e2", "weight_orig_be34": 25.7, "stable_b5": 30, "r1_be67": 42240, "r2_be89": 0, "weight_es30m_be56": 784.5, "stable_b4": 1}
+{"t": 35.994, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 01 1e a5 00 00 00 00 00 00 e2", "weight_orig_be34": 25.7, "stable_b5": 30, "r1_be67": 42240, "r2_be89": 0, "weight_es30m_be56": 784.5, "stable_b4": 1}
+{"t": 36.489, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 01 1e a5 00 00 00 00 00 00 e2", "weight_orig_be34": 25.7, "stable_b5": 30, "r1_be67": 42240, "r2_be89": 0, "weight_es30m_be56": 784.5, "stable_b4": 1}
+{"t": 36.984, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 37.479, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 37.974, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 38.469, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 38.964, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 39.459, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 39.954, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 40.449, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 40.944, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 41.439, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 41.934, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 42.429, "kind": "frame", "char": "0000fff1-0000-1000-8000-00805f9b34fb", "op": "0x10", "hex": "10 0e ff 01 02 1e a5 02 00 01 fe 00 d0 b4", "weight_orig_be34": 25.8, "stable_b5": 30, "r1_be67": 42242, "r2_be89": 1, "weight_es30m_be56": 784.5, "stable_b4": 2}
+{"t": 73.471, "kind": "done", "connected": false}

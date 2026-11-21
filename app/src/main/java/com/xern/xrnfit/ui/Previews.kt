@@ -1,0 +1,477 @@
+package com.xern.xrnfit.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.Preview
+import com.xern.xrnfit.data.Beat
+import com.xern.xrnfit.data.HealthDay
+import com.xern.xrnfit.data.HeartDay
+import com.xern.xrnfit.data.SleepDay
+import com.xern.xrnfit.data.SleepSession
+import com.xern.xrnfit.data.StageSpan
+import com.xern.xrnfit.data.Weighing
+import com.xern.xrnfit.data.datesFrom
+import com.xern.xrnfit.data.periodOf
+import com.xern.xrnfit.data.twelveMonthsOf
+import com.xern.xrnfit.data.windowOf
+import com.xern.xrnfit.data.weekOf
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.PI
+import kotlin.math.sin
+
+// Made-up data for drawing the screens without a phone (android preview render). The addresses
+// are from RFC 7042's documentation range.
+
+private val zone: ZoneId = ZoneId.of("Australia/Sydney")
+private val today: LocalDate = LocalDate.of(2026, 11, 15)
+
+private fun iso(day: LocalDate, h: Int, m: Int) = day.atTime(h, m).atZone(zone).toOffsetDateTime().toString()
+
+private fun sampleNight(day: LocalDate, minutes: Double = 412.0): SleepSession {
+    val stages = mutableListOf<StageSpan>()
+    var t = day.minusDays(1).atTime(23, 10)
+    val cycle = listOf("light" to 25L, "deep" to 30L, "light" to 15L, "rem" to 20L)
+    var i = 0
+    while (t.isBefore(day.atTime(6, 30))) {
+        val (stage, len) = if (i % 9 == 8) "awake" to 6L else cycle[i % cycle.size]
+        val end = t.plusMinutes(len)
+        stages += StageSpan(t.atZone(zone).toOffsetDateTime().toString(), end.atZone(zone).toOffsetDateTime().toString(), stage)
+        t = end
+        i++
+    }
+    return SleepSession(day.toString(), iso(day.minusDays(1), 23, 10), iso(day, 6, 40), minutes, "gadgetbridge", stages)
+}
+
+private fun sampleDay(d: LocalDate, back: Int): HealthDay {
+    val k = back % 7
+    // Short of the 6,000 goal, past it, one and a half times it and twice it, so every tier shows.
+    val steps = if (back == 0) 8240.0 else listOf(8120.0, 5230.0, 12940.0, 9800.0, 3105.0, 15870.0, 6220.0)[k] + (back % 11) * 180
+    return HealthDay(
+        d.toString(),
+        steps = steps,
+        sleep = SleepDay(minutes = 380.0 + k * 14, deep = 70.0 + k * 3, light = 220.0, rem = 75.0 + k * 4, awake = 18.0, start = iso(d.minusDays(1), 23, 10), end = iso(d, 6, 40)),
+        heartRate = HeartDay(min = 49.0 + k, avg = 68.0 + k, max = 118.0 + k * 6, resting = 56.0 + k % 3 + (back % 13) / 6),
+        weightKg = if (back % 3 == 0) 79.1 - (29 - back) * 0.022 else null,
+        distance = steps * 0.72,
+        activeEnergy = steps * 0.045,
+        spo2 = com.xern.xrnfit.data.Spread(min = 92.0 + k % 4, avg = 96.0 + k % 3, max = 99.0),
+        stress = com.xern.xrnfit.data.Spread(min = 8.0 + k, avg = 24.0 + k * 5, max = 46.0 + k * 7),
+    )
+}
+
+/** A nap after the night, as the watch reports one: no stages. */
+private val sampleNap = SleepSession(today.toString(), iso(today, 11, 35), iso(today, 12, 20), 45.0, "xrnfit-watch")
+
+private val sampleDays: List<HealthDay> = (34 downTo 0).map { back -> sampleDay(today.minusDays(back.toLong()), back) }
+
+private val sampleYear: List<HealthDay> = (364 downTo 0).map { back -> sampleDay(today.minusDays(back.toLong()), back) }
+
+/** Steps back to 2019, thinner years before the watch, as the hub holds them. */
+private val sampleAll: List<HealthDay> = generateSequence(LocalDate.of(2019, 12, 14)) { it.plusDays(1) }.takeWhile { !it.isAfter(today) }.map { d ->
+    val back = java.time.temporal.ChronoUnit.DAYS.between(d, today).toInt()
+    val base = when (d.year) { 2019 -> 4800.0; 2020 -> 4300.0; 2021 -> 1300.0; 2022 -> 2600.0; 2023 -> 1850.0; 2024 -> 1750.0; 2025 -> 1500.0; else -> 8600.0 }
+    val seen = d.year >= 2022 || back % 9 == 0
+    HealthDay(d.toString(), steps = if (seen) base * (0.6 + ((back * 37) % 80) / 100.0) else null)
+}.toList()
+
+private val sampleHeart: List<Pair<Long, Double>> = (0 until 20 * 12).map { i ->
+    val at = today.atStartOfDay(zone).toInstant().toEpochMilli() + i * 5 * 60_000L
+    val h = i / 12.0
+    at to (60 + 18 * sin((h - 9) / 24 * 2 * PI) + (if (h in 17.0..18.0) 40.0 else 0.0) + (i % 5))
+}
+
+/**
+ * Four months of weighings, most mornings every few days, with ten days away in October, an evening
+ * weighing after a morning one (the evening's is the day's), and two this morning.
+ */
+private val sampleWeighings: List<Weighing> = (119 downTo 0).filter { b -> (b % 3 == 0 || b % 7 == 1) && b !in 40..49 }.map { b ->
+    val d = today.minusDays(b.toLong())
+    val kg = 79.6 - (119 - b) * 0.009 + 0.18 * sin(b / 4.0)
+    Weighing(iso(d, 7, 5 + b % 20), Math.round(kg * 100) / 100.0, 510.0 + b % 9, "xrnfit-scale")
+} + listOf(
+    Weighing(iso(today.minusDays(6), 21, 40), 79.25, 506.0, "xrnfit-scale"),
+    Weighing(iso(today, 7, 30), 78.45, 512.0, "xrnfit-scale", body = mapOf("fat" to 17.5)), // the scale's own body fat
+)
+
+private fun at(h: Int, m: Int): Long = today.atTime(h, m).atZone(zone).toInstant().toEpochMilli()
+
+// 8,240 steps: three walks, a few steps between.
+private val sampleMinutes: List<com.xern.xrnfit.data.StepMinute> =
+    (0 until 32).map { com.xern.xrnfit.data.StepMinute(at(8, 10 + it), if (it < 24) 112 else 66) } +
+        (0 until 14).map { com.xern.xrnfit.data.StepMinute(at(12, 5 + it), 73) } +
+        (0 until 53).map { com.xern.xrnfit.data.StepMinute(at(17, 35) + it * 60_000L, 73) } +
+        listOf(at(7, 2), at(10, 20), at(14, 40), at(19, 10)).map { com.xern.xrnfit.data.StepMinute(it, 31) }
+
+private val sampleSpo2 = (0 until 40).map { at(0, 30) + it * 10 * 60_000L to (95.0 + (it % 3) - if (it == 17) 3 else 0) }
+private val sampleStress = (0 until 20 * 6).map { at(0, 0) + it * 10 * 60_000L to (20.0 + 25 * sin(it / 18.0) + (it % 7) * 3).coerceIn(5.0, 90.0) }
+
+private val samplePerson = com.xern.xrnfit.data.Person(181, 34, com.xern.xrnfit.data.Sex.MALE)
+
+private val sampleWeek = datesFrom(weekOf(today).first, weekOf(today).second).map { d -> d to sampleDays.firstOrNull { it.date == d.toString() } }
+
+private val sampleHealth = HealthView(
+    today = today,
+    sync = com.xern.xrnfit.data.Freshness.FRESH,
+    syncedAt = at(19, 15),
+    steps = 8240.0,
+    stepsGoal = 6000,
+    sleep = sampleNight(today),
+    sleepGoalMin = 480,
+    resting = 56.0,
+    latest = Beat(iso(today, 19, 50), 72.0),
+    heart = sampleHeart,
+    week = sampleWeek,
+    weighings = sampleWeighings,
+    person = samplePerson,
+    distance = 5520.0,
+    energy = 352.0,
+    spo2 = sampleSpo2,
+    stress = sampleStress,
+    days = sampleDays,
+    halves = com.xern.xrnfit.data.halfHours(sampleMinutes, today.atStartOfDay(zone).toInstant().toEpochMilli()).toList(),
+    weightGoal = 76.0,
+    nowShare = 0.83f,
+)
+
+/** The Health page on a day before today: that day's figures, and the week with it picked. */
+private fun sampleHealthOn(day: LocalDate): HealthView {
+    val d = sampleDays.first { it.date == day.toString() }
+    val shift = java.time.temporal.ChronoUnit.DAYS.between(day, today) * 86_400_000L
+    fun back(points: List<Pair<Long, Double>>) = points.map { it.first - shift to it.second }
+    return sampleHealth.copy(
+        day = day,
+        sync = com.xern.xrnfit.data.Freshness.STALE,
+        steps = d.steps,
+        sleep = sampleNight(day, d.sleep!!.minutes),
+        resting = d.heartRate?.resting,
+        latest = null,
+        heart = back(sampleHeart).map { it.first to it.second + 4 },
+        distance = d.distance,
+        energy = d.activeEnergy,
+        spo2 = back(sampleSpo2),
+        stress = back(sampleStress),
+        days = sampleDays.filter { !LocalDate.parse(it.date).isAfter(day) },
+        // The same walks, scaled to the day's total.
+        halves = com.xern.xrnfit.data.halfHours(sampleMinutes.map { it.copy(at = it.at - shift, steps = it.steps * d.steps!!.toLong() / 8231) }, day.atStartOfDay(zone).toInstant().toEpochMilli()).toList(),
+        nowShare = null,
+    )
+}
+
+@Composable
+private fun Frame(dark: Boolean = true, content: @Composable () -> Unit) {
+    FitTheme(dark) { Box(Modifier.fillMaxSize().background(colors.bg)) { content() } }
+}
+
+@Preview(name = "Health dark", widthDp = 393, heightDp = 2000)
+@Composable
+fun HealthDarkPreview() = Frame { HealthContent(sampleHealth, weighIn = {}) }
+
+@Preview(name = "Health light", widthDp = 393, heightDp = 2000)
+@Composable
+fun HealthLightPreview() = Frame(dark = false) { HealthContent(sampleHealth, weighIn = {}) }
+
+@Preview(name = "Health yesterday", widthDp = 393, heightDp = 2000)
+@Composable
+fun HealthYesterdayPreview() = Frame { HealthContent(sampleHealthOn(today.minusDays(1)), weighIn = {}) }
+
+@Preview(name = "Health empty", widthDp = 393, heightDp = 1900)
+@Composable
+fun HealthEmptyPreview() = Frame {
+    HealthContent(
+        HealthView(
+            today = today, steps = null, stepsGoal = 6000, sleep = null, sleepGoalMin = 480, resting = null, latest = null, heart = emptyList(),
+            week = datesFrom(weekOf(today).first, weekOf(today).second).map { it to null }, weighings = emptyList(), needsHealthAccess = true,
+            problem = "Can't reach the server",
+        ),
+    )
+}
+
+/** The weigh-in sheet over the Health page, at one of its steps. */
+@Composable
+private fun SheetOver(state: com.xern.xrnfit.scale.ScaleNow, dark: Boolean = true) = Frame(dark) {
+    HealthContent(sampleHealth, weighIn = {})
+    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f)))
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(colors.card)) {
+            WeighInBody(state, samplePerson, 78.65)
+        }
+    }
+}
+
+private val sampleWeighed = com.xern.xrnfit.scale.Weighed("scale-1", at(7, 12), 78.45, 512, 510, fat = 17.5)
+
+@Preview(name = "Weigh in: step on", widthDp = 393, heightDp = 850)
+@Composable
+fun WeighInWaitingPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Waiting)
+
+@Preview(name = "Weigh in: live", widthDp = 393, heightDp = 850)
+@Composable
+fun WeighInLivePreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Measuring(78.4))
+
+@Preview(name = "Weigh in: result", widthDp = 393, heightDp = 850)
+@Composable
+fun WeighInResultPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed))
+
+@Preview(name = "Weigh in: result light", widthDp = 393, heightDp = 850)
+@Composable
+fun WeighInResultLightPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed), dark = false)
+
+@Preview(name = "Weigh in: failed", widthDp = 393, heightDp = 850)
+@Composable
+fun WeighInFailedPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Failed("The scale didn't answer. Step on it to wake it."))
+
+@Preview(name = "Steps day", widthDp = 393, heightDp = 1300)
+@Composable
+fun StepsPreview() = Frame {
+    StepsDayContent(StepsDayView(today, today, sampleMinutes, 8240.0, 6000, 5520.0, 352.0, 5560.0, at(19, 50)))
+}
+
+@Preview(name = "Steps week", widthDp = 393, heightDp = 900)
+@Composable
+fun StepsWeekPreview() = Frame {
+    val (from, to) = periodOf("week", today, 0)
+    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000)
+}
+
+@Preview(name = "Steps this week, midweek", widthDp = 393, heightDp = 900)
+@Composable
+fun StepsMidweekPreview() = Frame {
+    val wed = today.minusDays(4)
+    val (from, to) = periodOf("week", wed, 0)
+    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, wed, sampleDays.filter { !LocalDate.parse(it.date).isAfter(wed) }, 6000, picked = 1)
+}
+
+@Preview(name = "Steps week light", widthDp = 393, heightDp = 900)
+@Composable
+fun StepsWeekLightPreview() = Frame(dark = false) {
+    val (from, to) = periodOf("week", today, 0)
+    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000)
+}
+
+@Preview(name = "Steps month", widthDp = 393, heightDp = 900)
+@Composable
+fun StepsMonthPreview() = Frame {
+    val (from, to) = periodOf("month", today, 0)
+    TotalsContent(Amount.STEPS, "month", PERIOD_TABS, from, to, today, sampleDays, 6000, picked = 11)
+}
+
+@Preview(name = "Steps all", widthDp = 393, heightDp = 1300)
+@Composable
+fun StepsAllPreview() = Frame {
+    TotalsContent(Amount.STEPS, "all", PERIOD_TABS, LocalDate.of(2019, 12, 14), today, today, sampleAll, 6000)
+}
+
+@Preview(name = "Distance week", widthDp = 393, heightDp = 900)
+@Composable
+fun DistanceWeekPreview() = Frame {
+    val (from, to) = periodOf("week", today, 0)
+    TotalsContent(Amount.DISTANCE, "week", PERIOD_TABS, from, to, today, sampleDays, null)
+}
+
+@Preview(name = "Energy year", widthDp = 393, heightDp = 1100)
+@Composable
+fun EnergyYearPreview() = Frame {
+    val (from, to) = periodOf("year", today, 0)
+    TotalsContent(Amount.ENERGY, "year", PERIOD_TABS, from, to, today, sampleYear, 400, picked = 8)
+}
+
+@Preview(name = "SpO2 day", widthDp = 393, heightDp = 1500)
+@Composable
+fun Spo2DayPreview() = Frame {
+    ReadingDayContent(ReadingDayView(Reading.SPO2, today, today, sampleSpo2, listOf(sampleNight(today), sampleNap)), initialPick = 9)
+}
+
+@Preview(name = "Stress day", widthDp = 393, heightDp = 1500)
+@Composable
+fun StressDayPreview() = Frame {
+    ReadingDayContent(ReadingDayView(Reading.STRESS, today, today, sampleStress, listOf(sampleNight(today), sampleNap)))
+}
+
+@Preview(name = "Stress month", widthDp = 393, heightDp = 1200)
+@Composable
+fun StressMonthPreview() = Frame {
+    val (from, to) = windowOf("month", today, 0)
+    ReadingPeriodContent(Reading.STRESS, "month", from, to, today, sampleDays, initialPick = 9)
+}
+
+@Preview(name = "SpO2 year", widthDp = 393, heightDp = 1200)
+@Composable
+fun Spo2YearPreview() = Frame {
+    val (from, to) = twelveMonthsOf(today, 0)
+    ReadingPeriodContent(Reading.SPO2, "year", from, to, today, sampleYear)
+}
+
+@Preview(name = "Heart year", widthDp = 393, heightDp = 1300)
+@Composable
+fun HeartYearPreview() = Frame {
+    val (from, to) = twelveMonthsOf(today, 0)
+    HeartPeriodContent("year", from, to, today, sampleYear, initialPick = 9)
+}
+
+@Preview(name = "Heart month", widthDp = 393, heightDp = 1300)
+@Composable
+fun HeartMonthPreview() = Frame {
+    val (from, to) = windowOf("month", today, 0)
+    HeartPeriodContent("month", from, to, today, sampleDays)
+}
+
+@Preview(name = "Sleep month", widthDp = 393, heightDp = 1000)
+@Composable
+fun SleepMonthPreview() = Frame {
+    val (from, to) = periodOf("month", today, 0)
+    SleepContent("month", {}, NightView(null, emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays)
+}
+
+@Preview(name = "Sleep week", widthDp = 393, heightDp = 1000)
+@Composable
+fun SleepWeekPreview() = Frame {
+    val (from, to) = periodOf("week", today, 1)
+    SleepContent("week", {}, NightView(null, emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays, canForward = true, initialPick = 2)
+}
+
+@Preview(name = "Heart day", widthDp = 393, heightDp = 1900)
+@Composable
+fun HeartPreview() = Frame {
+    HeartDayContent(HeartView(today, today, sampleHeart, sampleDays.last(), listOf(sampleNight(today), sampleNap), sampleDays.takeLast(30), 30), initialPick = 34)
+}
+
+@Preview(name = "Sleep night", widthDp = 393, heightDp = 1700)
+@Composable
+fun SleepPreview() = Frame {
+    val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
+    SleepContent("night", {}, NightView(sampleNight(today), earlier, 480, sampleHeart.take(70), sampleSpo2, false))
+}
+
+private fun weighRange(range: String): WeighRange {
+    val (from, to) = windowOf(range, today, 0)
+    return WeighRange(range, from, to, today)
+}
+
+private fun weighedIn(r: WeighRange) = sampleWeighings.filter { w -> com.xern.xrnfit.data.epochOf(w.at)!!.let { it >= r.from.atStartOfDay(zone).toInstant().toEpochMilli() } }
+
+@Preview(name = "Weight", widthDp = 393, heightDp = 1700)
+@Composable
+fun WeightPreview() = Frame {
+    val r = weighRange("quarter")
+    WeightContent(sampleWeighings, weighedIn(r), r, person = samplePerson, goalKg = 76.0, weighIn = {})
+}
+
+@Preview(name = "Weight month, touched", widthDp = 393, heightDp = 1000)
+@Composable
+fun WeightTouchedPreview() = Frame {
+    val r = weighRange("month")
+    // The eleventh day with a weighing in the last 30: 9 Nov, the evening's 79.25 after the morning's.
+    WeightContent(sampleWeighings, weighedIn(r), r, person = samplePerson, goalKg = 76.0, weighIn = {}, initialPick = 10)
+}
+
+@Preview(name = "Weight week", widthDp = 393, heightDp = 1000)
+@Composable
+fun WeightWeekPreview() = Frame {
+    val r = weighRange("week")
+    WeightContent(sampleWeighings, weighedIn(r), r, person = samplePerson, goalKg = 76.0, weighIn = {})
+}
+
+@Preview(name = "Body fat", widthDp = 393, heightDp = 2000)
+@Composable
+fun BodyFatPreview() = Frame {
+    val r = weighRange("quarter")
+    BodyFatContent(sampleWeighings, weighedIn(r), r, person = samplePerson, weighIn = {})
+}
+
+@Preview(name = "Body fat touched", widthDp = 393, heightDp = 1100)
+@Composable
+fun BodyFatTouchedPreview() = Frame {
+    val r = weighRange("month")
+    BodyFatContent(sampleWeighings, weighedIn(r), r, person = samplePerson, weighIn = {}, initialPick = 2)
+}
+
+private val sampleSent = mapOf("steps" to 488, "heart" to 20, "sleep" to 1, "weight" to 1, "distance" to 96, "active_energy" to 96, "spo2" to 14, "stress" to 18)
+
+@Preview(name = "Devices", widthDp = 393, heightDp = 900)
+@Composable
+fun DevicesPreview() = Frame {
+    DevicesContent(
+        DevicesView(
+            watchReady = true, watchName = "Redmi Watch 5 Active", watchStatus = "Connected", watchOk = true, battery = 87,
+            lastSync = at(19, 15), scaleAddress = "00:00:5E:00:53:01", lastWeighing = "78.45 kg · 07:12",
+            healthAvailable = true, healthOk = true, uploading = false, lastUpload = "2 min ago", problem = null,
+            sentToday = sampleSent,
+        ),
+    )
+}
+
+@Preview(name = "Devices to set up", widthDp = 393, heightDp = 900)
+@Composable
+fun DevicesSetUpPreview() = Frame(dark = false) {
+    DevicesContent(
+        DevicesView(
+            watchStatus = "Not set up", scaleAddress = null, lastWeighing = null, healthAvailable = true, healthOk = false,
+            uploading = false, lastUpload = null, problem = "Can't reach the server", pairing = "Step on the scale, then pick QN-Scale",
+        ),
+    )
+}
+
+@Preview(name = "Hub", widthDp = 393, heightDp = 800)
+@Composable
+fun HubPreview() = Frame { HubContent(HubView("home.example", "sam", false, "2 min ago", null, sampleSent)) }
+
+private val sampleEvents = listOf(
+    com.xern.xrnfit.watch.WatchEvent(at(19, 15), com.xern.xrnfit.watch.WatchEvent.Kind.SYNCED, "Synced", "3 files"),
+    com.xern.xrnfit.watch.WatchEvent(at(18, 2), com.xern.xrnfit.watch.WatchEvent.Kind.NOTIFICATION, "Messages", "2"),
+    com.xern.xrnfit.watch.WatchEvent(at(12, 40), com.xern.xrnfit.watch.WatchEvent.Kind.CONNECTED, "Connected"),
+    com.xern.xrnfit.watch.WatchEvent(at(12, 31), com.xern.xrnfit.watch.WatchEvent.Kind.AWAY, "Away", "9 min"),
+    com.xern.xrnfit.watch.WatchEvent(at(7, 5) - 86_400_000L, com.xern.xrnfit.watch.WatchEvent.Kind.SETTING, "Heart rate", "10 min"),
+)
+
+private val sampleBattery = (0 until 7 * 24 step 2).map { h ->
+    val t = at(19, 0) - (7 * 24 - h) * 3_600_000L
+    com.xern.xrnfit.data.Charge(t, (100 - (h % 120) * 0.6).toInt().coerceIn(20, 100), false)
+}
+
+@Preview(name = "Watch", widthDp = 393, heightDp = 1900)
+@Composable
+fun WatchPreview() = Frame {
+    WatchContent(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+            log = sampleBattery, heartEvery = 10,
+            apps = listOf(NoteApp("a", "Messages", 12, true), NoteApp("b", "Mail", 4, true), NoteApp("c", "Chat", null, false)),
+            events = sampleEvents, firmware = "2.2.110", address = "00:00:5E:00:53:02", now = at(19, 50),
+        ),
+    )
+}
+
+@Preview(name = "Watch to set up", widthDp = 393, heightDp = 800)
+@Composable
+fun WatchSetUpPreview() = Frame {
+    WatchContent(WatchView(ready = false, name = "Watch", state = "Not set up", ok = false, now = at(19, 50))) {
+        RowsCard { SettingRow("No watch paired") { SmallAction("Bluetooth") {} } }
+    }
+}
+
+private val sampleMe = MeView(
+    "sam", "home.example", 6000, 480, 181, 1992, LocalDate.of(1992, 8, 21), com.xern.xrnfit.data.Sex.MALE,
+    weightGoal = 76.0, latestKg = 78.45, held = com.xern.xrnfit.data.Held(steps = 2400, sleep = 700, weight = 520, first = "2019-12-14", last = "2026-11-15"),
+    today = today,
+)
+
+@Preview(name = "Me", widthDp = 393, heightDp = 1100)
+@Composable
+fun MePreview() = Frame { MeContent(sampleMe) }
+
+@Preview(name = "Me light", widthDp = 393, heightDp = 1100)
+@Composable
+fun MeLightPreview() = Frame(dark = false) { MeContent(sampleMe) }
+
+@Preview(name = "Sign in", widthDp = 393, heightDp = 700)
+@Composable
+fun SignInPreview() = Frame { SignInScreen("https://home.example", "sam") { _, _, _ -> null } }

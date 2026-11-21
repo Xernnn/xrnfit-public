@@ -1,0 +1,210 @@
+/*
+ * The phone's notifications on the watch, after Gadgetbridge's NotificationListener and
+ * XiaomiNotificationService (AGPL-3.0, commit 3c30da0), with Gadgetbridge's default rules and none
+ * of its per-app settings: no ongoing, silent, media or group-summary notifications, none of
+ * xrnfit's own, no repeats, and nothing while the phone's screen is on (it's in your hand).
+ * A notification removed on the phone goes from the watch too, and one dismissed on the watch goes
+ * from the phone; "Open on phone" on the watch opens it.
+ */
+package com.xern.xrnfit.watch
+
+import android.app.ActivityOptions
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import androidx.core.app.NotificationManagerCompat
+import com.xern.xrnfit.watch.proto.WatchNotification
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val TAG = "xrnfit-watch"
+
+/** What decides whether a notification goes to the watch; [worthSending] is the rule. */
+data class NoteFacts(
+    val packageName: String,
+    val own: Boolean,
+    val ongoing: Boolean,
+    val groupSummary: Boolean,
+    val localOnly: Boolean,
+    val importance: Int,
+    val media: Boolean,
+    val screenOn: Boolean,
+    val whenMs: Long,
+    val lastWhenMs: Long?,
+    val hasText: Boolean,
+    /** Switched off for this app on the Watch page. */
+    val muted: Boolean = false,
+)
+
+/** Packages whose notifications are the phone's own business: system UI, and dialers (calls go separately). */
+private val SKIPPED = setOf("android", "com.android.systemui", "com.android.dialer", "com.google.android.dialer", "com.android.incallui")
+
+fun worthSending(f: NoteFacts): Boolean =
+    !f.own && !f.muted && f.packageName !in SKIPPED && !f.ongoing && !f.groupSummary && !f.localOnly && !f.media && !f.screenOn &&
+        f.importance >= NotificationManager.IMPORTANCE_DEFAULT && f.hasText && (f.lastWhenMs == null || f.whenMs > f.lastWhenMs)
+
+/** The watch's timestamp format: local time, yyyyMMdd'T'HHmmss. */
+fun watchTime(ms: Long): String = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.ROOT).format(Date(ms))
+
+/** Control characters make the watch show boxes; Gadgetbridge strips them too. */
+fun clean(text: CharSequence?): String = text?.toString()?.filter { it == '\n' || !it.isISOControl() }?.trim().orEmpty()
+
+class WatchNotifications : NotificationListenerService() {
+    /** What a notification on the watch needs later: its key to dismiss it, and what tapping it does. */
+    private class OnWatch(val key: String, val open: PendingIntent?)
+
+    /**
+     * Notifications on the watch now, by the id it knows them by. Bounded: the oldest are forgotten.
+     * Not the whole StatusBarNotification, whose extras can hold large icons and pictures.
+     */
+    private val sent = object : LinkedHashMap<Int, OnWatch>(64, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, OnWatch>?) = size > 128
+    }
+    private val idByKey = HashMap<String, Int>()
+
+    /** The apps whose notifications went to the watch lately: it asks for icons by package, sometimes cut short. */
+    private val recentPackages = ArrayDeque<String>()
+    private val lastWhen = HashMap<String, Long>()
+
+    /** The day's counts and the Watch page's log, written one at a time off the main thread. */
+    private val disk = Executors.newSingleThreadExecutor()
+
+    override fun onListenerConnected() {
+        instance = this
+    }
+
+    override fun onListenerDisconnected() {
+        instance = null
+    }
+
+    override fun onDestroy() {
+        disk.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (!WatchPrefs(this).notifications || WatchState.flow.value.status != WatchNow.Status.CONNECTED) {
+            Log.d(TAG, "not for the watch: ${sbn.packageName} (switched off or not connected)")
+            return
+        }
+        val n = sbn.notification
+        val extras = n.extras
+        val title = clean(extras.getCharSequence(Notification.EXTRA_TITLE))
+        val body = clean(extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+        val ranking = Ranking()
+        val importance = if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT
+        val facts = NoteFacts(
+            packageName = sbn.packageName,
+            own = sbn.packageName == packageName,
+            ongoing = sbn.isOngoing || n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0,
+            groupSummary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0,
+            localOnly = n.flags and Notification.FLAG_LOCAL_ONLY != 0,
+            importance = importance,
+            media = n.category == Notification.CATEGORY_TRANSPORT || extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
+            screenOn = getSystemService(PowerManager::class.java)?.isInteractive == true,
+            whenMs = n.`when`,
+            lastWhenMs = lastWhen[sbn.packageName],
+            hasText = title.isNotEmpty() || body.isNotEmpty(),
+            muted = sbn.packageName in WatchPrefs(this).mutedApps,
+        )
+        if (!worthSending(facts)) {
+            // Ongoing ones update every second (a VPN's, music's): not worth a line each.
+            if (!facts.ongoing) Log.d(TAG, "not for the watch: ${sbn.packageName} $facts")
+            return
+        }
+        lastWhen[sbn.packageName] = n.`when`
+        synchronized(recentPackages) {
+            recentPackages.remove(sbn.packageName)
+            recentPackages.addFirst(sbn.packageName)
+            while (recentPackages.size > 32) recentPackages.removeLast()
+        }
+        val id = idByKey[sbn.key] ?: nextId.incrementAndGet().also { idByKey[sbn.key] = it }
+        synchronized(sent) { sent[id] = OnWatch(sbn.key, n.contentIntent) }
+        val app = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrNull()
+        WatchBus.post(
+            ToWatch.Notify(
+                WatchNotification(
+                    id = id,
+                    packageName = sbn.packageName,
+                    appName = app ?: sbn.packageName,
+                    title = title.ifEmpty { app.orEmpty() },
+                    body = body,
+                    timestamp = watchTime(n.`when`.takeIf { it > 0 } ?: System.currentTimeMillis()),
+                    key = sbn.key,
+                ),
+            ),
+        )
+        val at = System.currentTimeMillis()
+        runCatching {
+            disk.execute {
+                runCatching {
+                    WatchPrefs(this).countSent(sbn.packageName)
+                    WatchLog(this).add(WatchEvent(at, WatchEvent.Kind.NOTIFICATION, "Notification", app ?: sbn.packageName))
+                }
+            }
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        val id = idByKey.remove(sbn.key) ?: return
+        synchronized(sent) { sent.remove(id) }
+        WatchBus.post(ToWatch.Dismiss(id, sbn.packageName, sbn.key))
+    }
+
+    /** The installed app the watch means by [name], which it may have cut short. */
+    fun packageFor(name: String): String? {
+        val installed = { p: String -> runCatching { packageManager.getApplicationInfo(p, 0) }.isSuccess }
+        if (installed(name)) return name
+        return synchronized(recentPackages) { recentPackages.firstOrNull { it.startsWith(name) } }
+    }
+
+    /** Dismissed on the watch: dismiss it on the phone too. */
+    fun dismissedOnWatch(id: Int) {
+        val note = synchronized(sent) { sent.remove(id) } ?: return
+        idByKey.remove(note.key)
+        runCatching { cancelNotification(note.key) }
+    }
+
+    /** "Open on phone" on the watch: what tapping it on the phone does. */
+    fun openedOnWatch(id: Int) {
+        val intent = synchronized(sent) { sent[id] }?.open ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                intent.send(this, 0, null, null, null, null, options.toBundle())
+            } else {
+                intent.send()
+            }
+        } catch (e: PendingIntent.CanceledException) {
+            Log.i(TAG, "the notification's app took it back")
+        }
+    }
+
+    companion object {
+        @Volatile var instance: WatchNotifications? = null
+            private set
+
+        /** The watch knows notifications by a number; Gadgetbridge counts up from the time in seconds. */
+        private val nextId = AtomicInteger((System.currentTimeMillis() / 1000).toInt())
+
+        fun allowed(context: Context): Boolean =
+            context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+
+        fun settings(context: Context): Intent =
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(context, WatchNotifications::class.java).flattenToString())
+    }
+}
