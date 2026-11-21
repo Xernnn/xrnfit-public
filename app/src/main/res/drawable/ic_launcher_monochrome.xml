@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Themed (monochrome) launcher icon: the heart with its pulse cut out; the launcher tints it.
      A themed icon keeps only the alpha, so the pulse is a hole (the outline of the foreground's
-     5-unit round-capped stroke, filled even-odd) rather than a line drawn on the heart. -->
+     6-unit round-capped stroke, filled even-odd) rather than a line drawn on the heart. Scaled
+     to 82 % about the heart's centre like the foreground. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -9,9 +10,12 @@
     android:viewportHeight="108">
     <group android:translateX="18" android:translateY="18"
         android:scaleX="0.72" android:scaleY="0.72">
+        <group android:pivotX="50" android:pivotY="49.5"
+            android:scaleX="0.82" android:scaleY="0.82">
             <path
-                android:pathData="M50,80 C30,66 16,54 16,38 C16,27 24,19 34,19 C41,19 46,23 50,29 C54,23 59,19 66,19 C76,19 84,27 84,38 C84,54 70,66 50,80 Z M38,48.5 L22,48.5 L21.35,48.41 L20.75,48.17 L20.23,47.77 L19.83,47.25 L19.59,46.65 L19.5,46 L19.59,45.35 L19.83,44.75 L20.23,44.23 L20.75,43.83 L21.35,43.59 L22,43.5 L36.45,43.5 L41.76,32.88 L42.13,32.34 L42.62,31.91 L43.21,31.63 L43.85,31.5 L44.5,31.55 L45.12,31.76 L45.66,32.13 L46.09,32.62 L46.37,33.21 L52.14,50.51 L55.66,41.12 L55.95,40.57 L56.37,40.11 L56.88,39.76 L57.47,39.56 L58.09,39.5 L58.71,39.6 L59.28,39.85 L59.77,40.23 L63.04,43.5 L78,43.5 L78.65,43.59 L79.25,43.83 L79.77,44.23 L80.17,44.75 L80.41,45.35 L80.5,46 L80.41,46.65 L80.17,47.25 L79.77,47.77 L79.25,48.17 L78.65,48.41 L78,48.5 L62,48.5 L61.35,48.41 L60.75,48.17 L60.23,47.77 L58.98,46.51 L54.34,58.88 L54.02,59.48 L53.54,59.97 L52.95,60.31 L52.29,60.48 L51.61,60.47 L50.96,60.27 L50.39,59.91 L49.93,59.4 L49.63,58.79 L43.54,40.52 L40.24,47.12 L39.85,47.69 L39.31,48.13 L38.68,48.4 Z"
+                android:pathData="M50,80 C30,66 16,54 16,38 C16,27 24,19 34,19 C41,19 46,23 50,29 C54,23 59,19 66,19 C76,19 84,27 84,38 C84,54 70,66 50,80 Z M22,49 L38,49 A3,3 0 0 0 40.68,47.34 L43.44,41.82 L49.15,58.95 A3,3 0 0 0 54.81,59.05 L59.17,47.42 L59.88,48.12 A3,3 0 0 0 62,49 L78,49 A3,3 0 0 0 81,46 A3,3 0 0 0 78,43 L63.24,43 L60.12,39.88 A3,3 0 0 0 55.19,40.95 L52.17,49.01 L46.85,33.05 A3,3 0 0 0 41.32,32.66 L36.15,43 L22,43 A3,3 0 0 0 19,46 A3,3 0 0 0 22,49 Z"
                 android:fillColor="#FFFFFF"
                 android:fillType="evenOdd" />
+        </group>
     </group>
 </vector>

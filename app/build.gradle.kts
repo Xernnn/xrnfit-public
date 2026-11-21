@@ -26,8 +26,8 @@ android {
         // can wake an app; the phone this is for runs 15.
         minSdk = 34
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.8.0"
+        versionCode = 23
+        versionName = "0.8.1"
         buildConfigField("String", "DEFAULT_ADDRESS", "\"${filled("hub.address")}\"")
         buildConfigField("String", "DEFAULT_USER", "\"${filled("hub.user")}\"")
     }

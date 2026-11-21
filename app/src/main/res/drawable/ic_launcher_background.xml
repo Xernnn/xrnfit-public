@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher icon background: the app colour (violet) crossed by the hand-drawn x of the xrn icon family. -->
+<!-- Launcher icon background: the app colour (heart red) crossed by the hand-drawn x of the xrn icon family. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#7048E8" />
+    <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#A20129" />
     <group android:translateX="18" android:translateY="18"
         android:scaleX="0.72" android:scaleY="0.72">
         <group android:pivotX="110" android:pivotY="118"
