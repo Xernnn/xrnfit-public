@@ -1,6 +1,7 @@
 package com.xern.xrnfit.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +37,9 @@ import com.xern.xrnfit.data.clockOf
 import com.xern.xrnfit.data.datesFrom
 import com.xern.xrnfit.data.dayShort
 import com.xern.xrnfit.data.monthsOf
+import com.xern.xrnfit.data.periodBackOf
 import com.xern.xrnfit.data.periodOf
+import com.xern.xrnfit.data.slotOf
 import com.xern.xrnfit.data.periodTitle
 import com.xern.xrnfit.data.stepBack
 import com.xern.xrnfit.data.epochOf
@@ -44,6 +47,12 @@ import com.xern.xrnfit.data.hm
 import com.xern.xrnfit.data.spansOf
 import com.xern.xrnfit.data.stageMinutes
 import com.xern.xrnfit.data.usualClock
+import com.xern.xrnfit.data.Regularity
+import com.xern.xrnfit.data.regularity
+import com.xern.xrnfit.data.asleepIn
+import com.xern.xrnfit.data.bedtimeNightOf
+import com.xern.xrnfit.data.nightOf
+import com.xern.xrnfit.data.sleepDays
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -55,52 +64,61 @@ private val TABS = listOf("night" to "Night", "week" to "Week", "month" to "Mont
 
 /** What the Sleep page's Night tab shows, so a preview can draw it from made-up data. */
 data class NightView(
-    val night: SleepSession?,
+    /** The day's sleeps, oldest first: the night and any nap. */
+    val sleeps: List<SleepSession>,
     /** The nights before it, for the usual bedtime and wake time. */
     val earlier: List<SleepSession>,
     val goalMin: Int,
+    /** Readings from the evening before to the day's end; each sleep shows those in it. */
     val heart: List<Pair<Long, Double>>,
     val spo2: List<Pair<Long, Double>>,
     val canForward: Boolean,
+    /** The nights up to and including this one, oldest first, up to 30: the bedtime spread. */
+    val recent: List<SleepSession> = emptyList(),
 )
 
 @Composable
 fun SleepPage(onBack: () -> Unit) {
     val model = LocalModel.current ?: return
     var tab by rememberSaveable { mutableStateOf("night") }
-    var back by rememberSaveable { mutableLongStateOf(0) } // nights back on Night, weeks, months or years back on the rest
+    var back by rememberSaveable { mutableLongStateOf(0) } // days with sleep back on Night, weeks, months or years back on the rest
     val today = LocalDate.now()
-    val pick: (String) -> Unit = { tab = it; back = 0 }
+    // The day picked on a period's title, as an epoch day: its week, month or year is shown with it picked.
+    var focus by rememberSaveable { mutableStateOf<Long?>(null) }
+    val pick: (String) -> Unit = { tab = it; back = 0; focus = null }
     if (tab == "night") {
         val sessions = rememberDoc<SleepDoc>("api/v1/health/sleep?from=${today.minusDays(29)}&to=$today")
-        val all = sessions.value?.sessions.orEmpty()
-        val i = all.lastIndex - back.toInt()
-        val night = all.getOrNull(i)
-        val day = night?.day?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: today
+        // A day at a time, the night and its naps together.
+        val days = sleepDays(sessions.value?.sessions.orEmpty())
+        val i = days.lastIndex - back.toInt()
+        val sleeps = days.getOrNull(i).orEmpty()
+        val day = sleeps.firstOrNull()?.day?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: today
         val heart = rememberDoc<HeartDoc>("api/v1/health/heart-rate?from=${day.minusDays(1)}&to=$day")
         val spo2 = rememberDoc<Spo2Doc>("api/v1/health/spo2?from=${day.minusDays(1)}&to=$day")
-        val start = epochOf(night?.start)
-        val end = epochOf(night?.end)
-        fun inNight(p: Pair<Long, Double>) = start != null && end != null && p.first in start..end
         CompositionLocalProvider(LocalPageProblem provides problemOf(sessions)) {
             SleepContent(
                 tab, pick,
                 NightView(
-                    night, all.take(i.coerceAtLeast(0)).takeLast(14), model.sleepGoalMin,
-                    heart.value.points().filter(::inNight), spo2.value.points().filter(::inNight), back > 0,
+                    sleeps, days.take(i.coerceAtLeast(0)).takeLast(14).mapNotNull(::nightOf), model.sleepGoalMin,
+                    heart.value.points(), spo2.value.points(), back > 0,
+                    recent = days.take(i + 1).takeLast(30).mapNotNull { bedtimeNightOf(it) },
                 ),
-                step = { back = (back - it).coerceIn(0, all.lastIndex.coerceAtLeast(0).toLong()) },
+                step = { back = (back - it).coerceIn(0, days.lastIndex.coerceAtLeast(0).toLong()) },
                 refreshing = sessions.loading, onRefresh = { sessions.refresh(); heart.refresh(); spo2.refresh() }, onBack = onBack,
             )
         }
     } else {
         val (from, to) = periodOf(tab, today, back)
         val days = rememberDoc<DaysDoc>("api/v1/health/days?from=$from&to=${minOf(to, today)}")
+        val focused = focus?.let(LocalDate::ofEpochDay)
         CompositionLocalProvider(LocalPageProblem provides problemOf(days)) {
             SleepContent(
-                tab, pick, NightView(null, emptyList(), model.sleepGoalMin, emptyList(), emptyList(), false),
+                tab, pick, NightView(emptyList(), emptyList(), model.sleepGoalMin, emptyList(), emptyList(), false),
                 step = { back = stepBack(back, it) }, from = from, to = to, today = today, days = days.value?.days.orEmpty(),
                 canForward = back > 0, refreshing = days.loading, onRefresh = days::refresh, onBack = onBack,
+                initialPick = focused?.let { slotOf(from, to, it, monthly = tab == "year") },
+                jumpAt = focused ?: minOf(to, today),
+                onJump = { d -> focus = d.toEpochDay(); back = periodBackOf(tab, today, d) },
             )
         }
     }
@@ -121,39 +139,69 @@ fun SleepContent(
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     initialPick: Int? = null,
+    /** On Night, the sleep of the day shown at first; null for the day's whole. */
+    initialSleep: Int? = null,
+    jumpAt: LocalDate? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
-    var picked by remember(tab, from) { mutableStateOf(initialPick) }
+    var picked by remember(tab, from, initialPick) { mutableStateOf(initialPick) }
+    var sleepPick by remember(tab, v.sleeps.firstOrNull()?.day) { mutableStateOf(initialSleep) }
     Page(refreshing, onRefresh) {
         item { DetailBar("Sleep", onBack) }
         item { Segments(TABS, tab, onTab) }
-        if (tab == "night") night(v, step) else period(tab, from, to, today, days, v.goalMin, picked, { picked = it }, step, canForward)
+        if (tab == "night") night(v, sleepPick, { sleepPick = it }, step) else period(tab, from, to, today, days, v.goalMin, picked, { picked = it }, step, canForward, jumpAt, onJump)
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.night(v: NightView, step: (Long) -> Unit) {
-    val n = v.night
+/**
+ * A day's sleep: the night and any nap on the dial, the time asleep in all of them in its middle,
+ * and the night's stages and times below. A tap on a sleep, on the dial or its chip, shows that
+ * one's instead; another tap on it goes back to the whole day.
+ */
+private fun androidx.compose.foundation.lazy.LazyListScope.night(v: NightView, picked: Int?, onPick: (Int?) -> Unit, step: (Long) -> Unit) {
+    val sleeps = v.sleeps
+    val night = nightOf(sleeps)
+    val nightAt = sleeps.indexOf(night)
+    val pick = picked?.takeIf { it in sleeps.indices }
+    val n = pick?.let(sleeps::get) ?: night
+    val nap = pick != null && pick != nightAt
+    val total = asleepIn(sleeps) ?: 0.0
     val start = epochOf(n?.start)
     val end = epochOf(n?.end)
     val spans = spansOf(n)
-    val score = scoreOf(n, v.goalMin)
+    val score = scoreOf(night, v.goalMin)
     val usualBed = usualClock(v.earlier.mapNotNull { epochOf(it.start)?.let(::clockMinutes) })
     val usualWake = usualClock(v.earlier.mapNotNull { epochOf(it.end)?.let(::clockMinutes) })
+    val drawn = sleeps.mapNotNull { s -> epochOf(s.start)?.let { a -> epochOf(s.end)?.let { b -> (clockMinutes(a) to clockMinutes(b)) to spansOf(s) } } }
+    val arcs = drawn.map { it.first }
+    val toggle: (Int?) -> Unit = { i -> onPick(if (i == pick) null else i) }
     item {
         FitCard {
-            DayStepper(n?.let { if (it.day == LocalDate.now().toString()) "Last night" else "Night to ${dayShort(it.day.ifEmpty { LocalDate.now().toString() })}" } ?: "No sleep yet", step, v.canForward)
+            DayStepper(night?.let { if (it.day == LocalDate.now().toString()) "Last night" else "Night to ${dayShort(it.day.ifEmpty { LocalDate.now().toString() })}" } ?: "No sleep yet", step, v.canForward)
             if (n != null && start != null && end != null) {
                 Box(Modifier.fillMaxWidth().height(260.dp), Alignment.Center) {
-                    ClockDial(clockMinutes(start), clockMinutes(end), colors.sleep, Modifier.size(260.dp), usualBed, usualWake)
+                    ClockDial(
+                        arcs, colors.sleep, Modifier.size(260.dp), usualBed, usualWake,
+                        // Indexes of arcs are the sleeps' only while every sleep has its times.
+                        focus = pick, onTap = if (arcs.size > 1 && arcs.size == sleeps.size) toggle else null,
+                        stages = drawn.map { it.second },
+                    )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(hm(n.minutes), style = Type.big, color = colors.text)
-                        if (score != null) {
+                        Text(hm(if (pick == null) total else n.minutes), style = Type.big, color = colors.text)
+                        val tag = if (nap) "${clockOf(n.start)}–${clockOf(n.end)}" else score?.let { "${it.score} · ${it.label}" }
+                        if (tag != null) {
                             Text(
-                                "${score.score} · ${score.label}",
+                                tag,
                                 Modifier.padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).background(colors.sleep.copy(alpha = 0.18f)).padding(horizontal = 12.dp, vertical = 3.dp),
                                 style = Type.label,
                                 color = colors.sleep,
                             )
                         }
+                    }
+                }
+                if (sleeps.size > 1) {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                        sleeps.forEachIndexed { i, s -> SleepChip(if (i == nightAt) "Night" else "Nap", hm(s.minutes), i == pick) { toggle(i) } }
                     }
                 }
             } else {
@@ -162,6 +210,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.night(v: NightView, s
         }
     }
     if (n == null || start == null || end == null) return
+    fun within(p: Pair<Long, Double>) = p.first in start..end
+    val heart = v.heart.filter(::within)
+    val spo2 = v.spo2.filter(::within)
     if (spans.isNotEmpty()) {
         item {
             FitCard {
@@ -191,25 +242,77 @@ private fun androidx.compose.foundation.lazy.LazyListScope.night(v: NightView, s
     val inBed = (end - start) / 60_000.0
     val bed = clockMinutes(start)
     val wake = clockMinutes(end)
+    // A nap's times aren't held against the usual night's.
+    val usualFrom = usualBed.takeIf { !nap }
+    val usualTo = usualWake.takeIf { !nap }
     item {
         FitCard(padding = 16.dp) {
             Row(Modifier.fillMaxWidth()) {
-                Fact("Bedtime", clockText(bed), usualBed?.let { offBy(clockDiff(bed, it)) }, usualBed?.let { abs(clockDiff(bed, it)) > 20 } == true, Modifier.weight(1f))
-                Fact("Woke up", clockText(wake), usualWake?.let { offBy(clockDiff(wake, it)) }, usualWake?.let { abs(clockDiff(wake, it)) > 20 } == true, Modifier.weight(1f))
+                Fact(if (nap) "Fell asleep" else "Bedtime", clockText(bed), usualFrom?.let { offBy(clockDiff(bed, it)) }, usualFrom?.let { abs(clockDiff(bed, it)) > 20 } == true, Modifier.weight(1f))
+                Fact("Woke up", clockText(wake), usualTo?.let { offBy(clockDiff(wake, it)) }, usualTo?.let { abs(clockDiff(wake, it)) > 20 } == true, Modifier.weight(1f))
             }
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth()) {
                 Fact("In bed", hm(inBed), "${((n.minutes / inBed) * 100).roundToLong().coerceIn(0, 100)}% asleep", false, Modifier.weight(1f))
-                Fact("Goal", hm(v.goalMin.toDouble()), hm(abs(n.minutes - v.goalMin)).let { if (n.minutes >= v.goalMin) "+$it" else "−$it" }, n.minutes < v.goalMin, Modifier.weight(1f))
+                // The goal is the day's: the night and its naps.
+                Fact("Goal", hm(v.goalMin.toDouble()), hm(abs(total - v.goalMin)).let { if (total >= v.goalMin) "+$it" else "−$it" }, total < v.goalMin, Modifier.weight(1f))
             }
-            if (v.heart.isNotEmpty() || v.spo2.isNotEmpty()) {
+            if (heart.isNotEmpty() || spo2.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth()) {
-                    Fact("Heart rate", v.heart.map { it.second }.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToLong()} bpm" } ?: "—", v.heart.minOfOrNull { it.second }?.let { "Low ${it.roundToLong()}" }, false, Modifier.weight(1f), colors.heart)
-                    Fact("Blood oxygen", v.spo2.map { it.second }.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToLong()}%" } ?: "—", v.spo2.minOfOrNull { it.second }?.let { "Low ${it.roundToLong()}" }, false, Modifier.weight(1f), colors.spo2)
+                    Fact("Heart rate", heart.map { it.second }.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToLong()} bpm" } ?: "—", heart.minOfOrNull { it.second }?.let { "Low ${it.roundToLong()}" }, false, Modifier.weight(1f), colors.heart)
+                    Fact("Blood oxygen", spo2.map { it.second }.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToLong()}%" } ?: "—", spo2.minOfOrNull { it.second }?.let { "Low ${it.roundToLong()}" }, false, Modifier.weight(1f), colors.spo2)
                 }
             }
         }
+    }
+    val regular = regularity(clockTimes(v.recent))
+    if (regular.any { it.bedtime != null }) {
+        item { SectionTitle("Regularity") }
+        item { RegularityCard(regular) }
+    }
+}
+
+/** The bedtimes and wake times of [nights], as clock minutes, for [regularity]. */
+internal fun clockTimes(nights: List<SleepSession>): List<Pair<Int, Int>> =
+    nights.mapNotNull { n -> epochOf(n.start)?.let { a -> epochOf(n.end)?.let { b -> clockMinutes(a) to clockMinutes(b) } } }
+
+/** "± 40m": a spread; a dash with too few nights. */
+internal fun spreadText(minutes: Int?): String = minutes?.let { "± ${hm(it.toDouble())}" } ?: com.xern.xrnfit.data.DASH
+
+/** A spread past an hour, which the sleep-regularity studies count as irregular. */
+private const val IRREGULAR_MIN = 60
+
+/** Bedtime and wake-time spread over 7 and 30 nights, Mi Fitness's regularity. */
+@Composable
+private fun RegularityCard(r: List<Regularity>) {
+    FitCard(padding = 16.dp) {
+        Row(Modifier.fillMaxWidth()) {
+            Spacer(Modifier.weight(1f))
+            r.forEach { Text("${it.nights} nights", Modifier.weight(1f), style = Type.small, color = colors.muted) }
+        }
+        listOf<Pair<String, (Regularity) -> Int?>>("Bedtime" to { it.bedtime }, "Wake" to { it.wake }).forEach { (name, of) ->
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f), style = Type.small, color = colors.muted)
+                r.forEach {
+                    val spread = of(it)
+                    Text(spreadText(spread), Modifier.weight(1f), style = Type.value, color = if ((spread ?: 0) > IRREGULAR_MIN) colors.warn else colors.text)
+                }
+            }
+        }
+    }
+}
+
+/** One of a day's sleeps under the dial: "Night 6 h 45 min", "Nap 47 min"; a tap shows it alone. */
+@Composable
+private fun SleepChip(name: String, time: String, on: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) colors.sleep.copy(alpha = 0.22f) else colors.card2).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, style = Type.small, color = if (on) colors.sleep else colors.muted)
+        Text("  $time", style = Type.label, color = if (on) colors.sleep else colors.text)
     }
 }
 
@@ -294,6 +397,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.period(
     onPick: (Int?) -> Unit,
     step: (Long) -> Unit,
     canForward: Boolean,
+    jumpAt: LocalDate?,
+    onJump: ((LocalDate) -> Unit)?,
 ) {
     val yearly = tab == "year"
     val days = days.filter { it.date >= from.toString() && it.date <= to.toString() }
@@ -302,7 +407,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.period(
     val nowMonth = if (yearly) monthsOf(from, to).indexOfFirst { it.first == YearMonth.from(today) }.takeIf { it >= 0 } else null
     item {
         FitCard {
-            DayStepper(periodTitle(tab, from, to, today), step, canForward)
+            DayStepper(periodTitle(tab, from, to, today), step, canForward, jumpAt, onJump)
             val p = picked?.let { slots.getOrNull(it) }
             if (p != null) {
                 Headline(p.label, hm(p.asleep), null, colors.sleep, picked = true, trailing = if (p.bed != null && p.up != null) "${p.bed}–${p.up}" else null)
@@ -316,7 +421,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.period(
                 goal = goalMin.toDouble(),
                 selected = picked,
             )
-            if (yearly) SlotAxis(monthsOf(from, to).map { it.first.month.name.take(1) }, nowMonth, Modifier.bleed(CHART_BLEED)) else DayAxis(from, to, today, Modifier.bleed(CHART_BLEED))
+            if (yearly) SlotAxis(monthsOf(from, to).map { it.first.month.name.take(1) }, Modifier.bleed(CHART_BLEED), nowMonth) else DayAxis(from, to, today, Modifier.bleed(CHART_BLEED))
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth()) {
                 listOf(Triple(colors.deep, "Deep", p?.deep), Triple(colors.light, "Light", p?.light), Triple(colors.rem, "REM", p?.rem), Triple(colors.awake, "Awake", p?.awake)).forEach { (c, name, minutes) ->

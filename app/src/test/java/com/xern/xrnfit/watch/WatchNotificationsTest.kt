@@ -1,5 +1,6 @@
 package com.xern.xrnfit.watch
 
+import android.app.ActivityOptions
 import android.app.NotificationManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,5 +45,17 @@ class WatchNotificationsTest {
             TimeZone.setDefault(saved)
         }
         assertEquals("Hi\nthere", clean("\u0007Hi\nthere\u0000 "))
+    }
+
+    @Test fun open_on_phone_lends_the_companion_app_start_right_on_android_16_and_later() {
+        // Android 16's ALLOW_ALWAYS is the mode for "companion apps responding to prompts from a
+        // connected device"; ALLOW_IF_VISIBLE would never apply, since xrnfit isn't on screen when
+        // the watch asks.
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS, openOnPhoneStartMode(36))
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS, openOnPhoneStartMode(37))
+        assertEquals(3, openOnPhoneStartMode(37))
+        // Android 14 and 15 know only ALLOWED (1), which grants the same.
+        assertEquals(1, openOnPhoneStartMode(35))
+        assertEquals(1, openOnPhoneStartMode(34))
     }
 }

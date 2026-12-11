@@ -28,9 +28,8 @@ import com.xern.xrnfit.data.STRESS_TIERS
 import com.xern.xrnfit.data.SPO2_TIERS
 import com.xern.xrnfit.data.SleepSession
 import com.xern.xrnfit.data.Spread3
-import com.xern.xrnfit.data.along
 import com.xern.xrnfit.data.count
-import com.xern.xrnfit.data.epochOf
+import com.xern.xrnfit.data.sleepShares
 import com.xern.xrnfit.data.runningTiers
 import com.xern.xrnfit.data.slotSpreads
 import com.xern.xrnfit.data.tierOf
@@ -38,7 +37,6 @@ import java.time.LocalDate
 import kotlin.math.roundToLong
 
 private const val SLOTS = 48
-private const val DAY_MS = 86_400_000L
 
 /** What the day's timeline draws, so a preview can draw it from made-up data. */
 data class TimelineView(
@@ -48,7 +46,8 @@ data class TimelineView(
     val heart: List<Pair<Long, Double>>,
     val spo2: List<Pair<Long, Double>>,
     val stress: List<Pair<Long, Double>>,
-    val night: SleepSession?,
+    /** The day's sleeps: the night before it and any nap. */
+    val sleeps: List<SleepSession>,
     /** Where today is up to, as a share of the day; null for a day that's over. */
     val nowShare: Float?,
     /** The steps goal, to colour each half hour by the tier the day had reached by then. */
@@ -59,19 +58,15 @@ data class TimelineView(
 
 /**
  * The day on one time axis: steps, heart rate, blood oxygen and stress by the half hour, one row
- * each, with the night before shaded behind them all. A finger on any row reads every row at that time.
+ * each, with the night before and any nap shaded behind them all. A finger on any row reads every row at that time.
  */
 @Composable
 fun TodayTimeline(v: TimelineView, open: (Metric) -> Unit, initialPick: Int? = null) {
     var picked by remember(v.day) { mutableStateOf(initialPick) }
-    val midnight = midnightOf(v.day)
-    val heart = slotSpreads(v.heart, midnight)
-    val spo2 = slotSpreads(v.spo2, midnight)
-    val stress = slotSpreads(v.stress, midnight)
-    val nightStart = epochOf(v.night?.start)
-    val nightEnd = epochOf(v.night?.end)
-    val night = if (nightStart != null && nightEnd != null) along(nightStart, midnight, midnight + DAY_MS)..along(nightEnd, midnight, midnight + DAY_MS) else null
-    val shade = night?.takeIf { it.endInclusive > it.start }
+    val heart = slotSpreads(v.heart, v.day)
+    val spo2 = slotSpreads(v.spo2, v.day)
+    val stress = slotSpreads(v.stress, v.day)
+    val shade = sleepShares(v.sleeps, v.day)
     val stressTints = listOf(colors.rem, colors.good, colors.warn, colors.bad)
     val spo2Tints = listOf(colors.bad, colors.warn, colors.spo2)
     val stepTints = v.stepsGoal?.let { goal -> runningTiers(v.halves, goal).map { tierColor(it) } }
@@ -91,14 +86,14 @@ fun TodayTimeline(v: TimelineView, open: (Metric) -> Unit, initialPick: Int? = n
             StripHead("Steps", if (p != null) count(v.halves.getOrNull(p)?.toDouble()) else count(v.halves.sum().toDouble()), colors.steps) { open(Metric.STEPS) }
             Strip(
                 v.halves.map { if (it > 0) 0.0 to it.toDouble() else null }, colors.steps, 0.0, (v.halves.maxOrNull() ?: 1L).coerceAtLeast(1L).toDouble(),
-                bars = true, selected = p, night = shade, now = v.nowShare, tints = stepTints,
+                bars = true, selected = p, nights = shade, now = v.nowShare, tints = stepTints,
             )
             StripHead("Heart rate", if (p != null) span(heart.getOrNull(p), " bpm") else span(merged(heart), " bpm"), colors.heart) { open(Metric.HEART) }
-            Strip(heart.map { s -> s?.let { it.min to it.max } }, colors.heart, 40.0, 160.0, selected = p, night = shade, now = v.nowShare)
+            Strip(heart.map { s -> s?.let { it.min to it.max } }, colors.heart, 40.0, 160.0, selected = p, nights = shade, now = v.nowShare)
             StripHead("Blood oxygen", if (p != null) span(spo2.getOrNull(p), "%") else span(merged(spo2), "%"), colors.spo2) { open(Metric.SPO2) }
-            Strip(spo2.map { s -> s?.let { it.min to it.max } }, colors.spo2, 85.0, 100.0, selected = p, night = shade, now = v.nowShare, tints = spo2.map { s -> s?.let { spo2Tints[tierOf(it.min, SPO2_TIERS)] } })
+            Strip(spo2.map { s -> s?.let { it.min to it.max } }, colors.spo2, 85.0, 100.0, selected = p, nights = shade, now = v.nowShare, tints = spo2.map { s -> s?.let { spo2Tints[tierOf(it.min, SPO2_TIERS)] } })
             StripHead("Stress", if (p != null) span(stress.getOrNull(p), "") else span(merged(stress), ""), colors.stress) { open(Metric.STRESS) }
-            Strip(stress.map { s -> s?.let { it.min to it.max } }, colors.stress, 0.0, 100.0, selected = p, night = shade, now = v.nowShare, tints = stress.map { s -> s?.let { stressTints[tierOf(it.avg, STRESS_TIERS)] } })
+            Strip(stress.map { s -> s?.let { it.min to it.max } }, colors.stress, 0.0, 100.0, selected = p, nights = shade, now = v.nowShare, tints = stress.map { s -> s?.let { stressTints[tierOf(it.avg, STRESS_TIERS)] } })
         }
         HourAxis()
     }
@@ -116,7 +111,7 @@ private fun StripHead(label: String, value: String, color: Color, onClick: () ->
 
 /**
  * One row of the timeline: a capsule (or, for [bars], a bar from the bottom) per half hour on the
- * scale [low] to [high], the night shaded, the hours after now left blank.
+ * scale [low] to [high], the sleeps shaded, the hours after now left blank.
  */
 @Composable
 private fun Strip(
@@ -126,17 +121,18 @@ private fun Strip(
     high: Double,
     bars: Boolean = false,
     selected: Int? = null,
-    night: ClosedFloatingPointRange<Float>? = null,
+    nights: List<ClosedFloatingPointRange<Float>> = emptyList(),
     now: Float? = null,
     tints: List<Color?>? = null,
 ) {
     val shade = colors.sleep.copy(alpha = 0.12f)
     val track = colors.card2
     val pickLine = colors.muted
+    val g = gloss()
     Canvas(Modifier.fillMaxWidth().height(36.dp).semantics { contentDescription = "Half hours through the day" }) {
         drawRoundRect(track.copy(alpha = 0.5f), Offset.Zero, size, CornerRadius(6.dp.toPx()))
         if (now != null && now < 1f) drawLine(pickLine.copy(alpha = 0.5f), Offset(now * size.width, 0f), Offset(now * size.width, size.height), 1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())))
-        if (night != null) drawRoundRect(shade, Offset(night.start * size.width, 0f), Size((night.endInclusive - night.start) * size.width, size.height), CornerRadius(6.dp.toPx()))
+        nights.forEach { night -> drawRoundRect(shade, Offset(night.start * size.width, 0f), Size((night.endInclusive - night.start) * size.width, size.height), CornerRadius(6.dp.toPx())) }
         val slot = size.width / SLOTS
         val w = (slot * 0.6f).coerceAtLeast(2.dp.toPx())
         fun y(v: Double) = (size.height * (1 - (v.coerceIn(low, high) - low) / (high - low))).toFloat()
@@ -147,11 +143,13 @@ private fun Strip(
         ranges.forEachIndexed { i, r ->
             if (r == null) return@forEachIndexed
             val x = i * slot + (slot - w) / 2
-            val tint = (tints?.getOrNull(i) ?: color).let { if (selected != null && i != selected) it.copy(alpha = 0.35f) else it }
+            val own = tints?.getOrNull(i) ?: color
+            val tint = own.let { if (selected != null && i != selected) it.copy(alpha = 0.35f) else it }
             if (bars) {
                 // From the bottom up, at least a dot's height, never below the row.
                 val h = (size.height - y(r.second)).coerceAtLeast(w)
-                drawRoundRect(tint, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2))
+                if (own == g.black) masterBar(g, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2), tint.alpha)
+                else drawRoundRect(tint, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2))
             } else {
                 val top = y(r.second)
                 val h = (y(r.first) - top).coerceAtLeast(w)

@@ -10,6 +10,7 @@ import com.xern.xrnfit.watch.link.WatchCrypto
 import com.xern.xrnfit.watch.proto.Command
 import com.xern.xrnfit.watch.proto.Commands
 import com.xern.xrnfit.watch.proto.HeartRateConfig
+import com.xern.xrnfit.watch.proto.wantedHeartRate
 import com.xern.xrnfit.watch.proto.Pb
 import com.xern.xrnfit.watch.proto.Pr
 import com.xern.xrnfit.watch.proto.ProtoError
@@ -101,6 +102,53 @@ class WatchProtocolTest {
         assertEquals(2, set.int(10))
         assertEquals(false, set.has(11)) // the watch didn't report it, so it isn't set
         assertEquals(true, Command(Commands.heartRateSet(current, null)).health!!.msg(8)!!.bool(1))
+    }
+
+    @Test fun turning_advanced_sleep_on_changes_only_that_and_leaves_the_rest_as_the_watch_has_it() {
+        // As Mi Fitness left the owner's watch: every 10 minutes, advanced sleep monitoring off.
+        val reported = Pb().msg(8, Pb().bool(1, false).uint(2, 10).bool(3, true).uint(4, 150).msg(5, Pb().bool(1, false)).uint(9, 2))
+        val current = HeartRateConfig.from(Pr(reported.build()))!!
+        assertEquals(false, current.sleepDetection)
+        // Nothing chosen on the Watch page: nothing to send.
+        assertEquals(current, wantedHeartRate(current, null, null))
+        val on = wantedHeartRate(current, null, true)
+        assertEquals(10, on.intervalMin)
+        val set = Command(Commands.heartRateSet(on)).health!!.msg(8)!!
+        assertEquals(true, set.msg(5)!!.bool(1))
+        assertEquals(10, set.int(2))
+        assertEquals(150, set.int(4))
+        assertEquals(2, set.int(9))
+        assertEquals(false, set.has(10))
+        // Both at once, and "off" for the interval.
+        val both = wantedHeartRate(current, -1, true)
+        assertEquals(null, both.intervalMin)
+        assertEquals(true, both.sleepDetection)
+        assertEquals(current, wantedHeartRate(current, 10, false))
+    }
+
+    @Test fun heart_rate_alerts_are_set_as_gadgetbridges_proto_has_them_and_nothing_else_moves() {
+        // Alerts off, as Mi Fitness can leave them: the switches off with a threshold still stored.
+        val reported = Pb().msg(8, Pb().bool(1, false).uint(2, 10).bool(3, false).uint(4, 150).msg(5, Pb().bool(1, false)).uint(7, 1).msg(8, Pb().bool(1, false).uint(2, 40)).uint(9, 2))
+        val current = HeartRateConfig.from(Pr(reported.build()))!!
+        assertEquals(0, current.alarmHigh)
+        assertEquals(0, current.alarmLow)
+        // Nothing picked on the Watch page: nothing to send.
+        assertEquals(current, wantedHeartRate(current, null, null, null, null))
+        val on = wantedHeartRate(current, null, null, 120, 45)
+        assertEquals(10, on.intervalMin)
+        assertEquals(false, on.sleepDetection)
+        // HeartRate { disabled 1, interval 2, alarmHighEnabled 3, alarmHighThreshold 4, advancedMonitoring 5 { enabled 1 },
+        // unknown7 7, heartRateAlarmLow 8 { alarmLowEnabled 1, alarmLowThreshold 2 }, breathingScore 9 }, in that order.
+        val set = Command(Commands.heartRateSet(on)).health!!.bytes(8)!!
+        assertEquals("0800" + "100A" + "1801" + "2078" + "2A020800" + "3801" + "42040801102D" + "4802", set.hex())
+        // Off again: both switches off, thresholds 0, as Gadgetbridge sends "off".
+        val off = Command(Commands.heartRateSet(wantedHeartRate(on, null, null, 0, 0))).health!!.msg(8)!!
+        assertEquals(false, off.bool(3))
+        assertEquals(0, off.int(4))
+        assertEquals(false, off.msg(8)!!.bool(1))
+        assertEquals(0, off.msg(8)!!.int(2))
+        // What it sends reads back as what was picked.
+        assertEquals(on, HeartRateConfig.from(Command(Commands.heartRateSet(on)).health))
     }
 
     @Test fun reading_skips_unknown_fields_and_refuses_broken_ones() {

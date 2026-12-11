@@ -153,13 +153,28 @@ fun Modifier.swipeStep(step: (Long) -> Unit): Modifier {
  * picked a slot, [caption] names that slot and is drawn brighter.
  */
 @Composable
-fun Headline(caption: String, value: String, unit: String?, color: Color, picked: Boolean = false, trailing: String? = null, modifier: Modifier = Modifier) {
+fun Headline(
+    caption: String,
+    value: String,
+    unit: String?,
+    color: Color,
+    modifier: Modifier = Modifier,
+    picked: Boolean = false,
+    trailing: String? = null,
+    /** Drawn before [trailing], such as a day's medal. */
+    badge: (@Composable () -> Unit)? = null,
+) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Column(Modifier.weight(1f)) {
             Text(caption, style = Type.label, color = if (picked) colors.text else colors.muted, maxLines = 1)
-            ValueUnit(value, unit, color, Type.big)
+            ValueUnit(value, unit, color = color, style = Type.big)
         }
-        if (trailing != null) Text(trailing, Modifier.padding(bottom = 6.dp), style = Type.label, color = colors.muted, maxLines = 1)
+        if (trailing != null || badge != null) {
+            Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                badge?.invoke()
+                if (trailing != null) Text(trailing, Modifier.padding(start = if (badge != null) 6.dp else 0.dp), style = Type.label, color = colors.muted, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -280,7 +295,7 @@ fun HourAxis(modifier: Modifier = Modifier) = PlacedAxis(listOf(0f to "00", 0.25
 
 /** One label a slot (a month, a year), under its middle, with [now]'s brighter. */
 @Composable
-fun SlotAxis(labels: List<String>, now: Int? = null, modifier: Modifier = Modifier) =
+fun SlotAxis(labels: List<String>, modifier: Modifier = Modifier, now: Int? = null) =
     PlacedAxis(labels.mapIndexed { i, t -> AxisMark(slotCentre(i, labels.size), t, bright = i == now) }, modifier)
 
 /** Where slot [i] of [count] has its middle, as a share of the width. */

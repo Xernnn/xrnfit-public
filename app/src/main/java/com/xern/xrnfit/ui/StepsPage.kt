@@ -42,6 +42,7 @@ import com.xern.xrnfit.data.StepMinute
 import com.xern.xrnfit.data.StepsDoc
 import com.xern.xrnfit.data.Walk
 import com.xern.xrnfit.data.activeMinutes
+import com.xern.xrnfit.data.backOf
 import com.xern.xrnfit.data.clock
 import com.xern.xrnfit.data.count
 import com.xern.xrnfit.data.halfHours
@@ -82,6 +83,7 @@ fun StepsPage(onBack: () -> Unit) {
     val today = LocalDate.now()
     val pick: (String) -> Unit = { tab = it; back = 0 }
     val step: (Long) -> Unit = { back = stepBack(back, it) }
+    val jump: (LocalDate) -> Unit = { back = backOf(it, today) ?: 0 }
     when (tab) {
         "day" -> {
             val day = today.minusDays(back)
@@ -95,10 +97,10 @@ fun StepsPage(onBack: () -> Unit) {
                 usualByNow(history.value.minutes(), now, ZoneId.systemDefault()), now,
             )
             CompositionLocalProvider(LocalPageProblem provides problemOf(minutes, days)) {
-                StepsDayContent(view, tab, pick, step, minutes.loading, { minutes.refresh(); days.refresh() }, onBack)
+                StepsDayContent(view, tab, pick, step, minutes.loading, { minutes.refresh(); days.refresh() }, onBack, jump)
             }
         }
-        else -> TotalsTab(Amount.STEPS, tab, TABS, back, model.stepsGoal, pick, step, onBack)
+        else -> TotalsTab(Amount.STEPS, tab, TABS, back, model.stepsGoal, pick, step, onBack) { back = it }
     }
 }
 
@@ -111,9 +113,10 @@ fun StepsDayContent(
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
     val zone = ZoneId.systemDefault()
-    val halves = halfHours(v.minutes, midnightOf(v.day, zone))
+    val halves = halfHours(v.minutes, v.day, zone)
     val total = v.total ?: v.minutes.sumOf { it.steps }.toDouble()
     val walked = walks(v.minutes)
     var picked by remember(v.day) { mutableStateOf<Int?>(null) }
@@ -122,17 +125,18 @@ fun StepsDayContent(
         item { Segments(TABS, tab, onTab) }
         item {
             FitCard {
-                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today)
+                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today, v.day, onJump)
                 val slot = picked
                 if (slot != null) {
                     Headline("${clockText(slot * 30)}–${clockText(slot * 30 + 30)}", count(halves[slot].toDouble()), "steps", colors.steps, picked = true, trailing = "${count(halves.take(slot + 1).sum().toDouble())} by then")
                 } else {
                     val tier = stepTier(total, v.goal)
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text(count(total), Modifier.weight(1f), style = Type.hero, color = tierColor(tier))
+                        Text(count(total), Modifier.weight(1f), style = Type.hero, color = tierInk(tier))
                         Text("/ ${count(v.goal.toDouble())}", Modifier.padding(bottom = 8.dp), style = Type.label, color = colors.muted)
-                        if (ticked(tier)) Icon(Icons.Filled.Check, "Gold", Modifier.padding(start = 4.dp, bottom = 8.dp).size(16.dp), tint = tierColor(tier))
+                        if (ticked(tier)) Icon(Icons.Filled.Check, tierName(tier), Modifier.padding(start = 4.dp, bottom = 8.dp).size(16.dp), tint = tierInk(tier))
                     }
+                    TierLine(total, v.goal, Modifier.padding(top = 2.dp))
                 }
                 Spacer(Modifier.height(14.dp))
                 GoalBars(
@@ -169,7 +173,7 @@ private fun Tile(icon: ImageVector, color: Color, value: String, unit: String, l
             Icon(icon, null, Modifier.size(22.dp), tint = color)
             Spacer(Modifier.width(10.dp))
             Column {
-                ValueUnit(value, unit, color, Type.value)
+                ValueUnit(value, unit, color = color, style = Type.value)
                 Text(label, style = Type.small, color = colors.muted, maxLines = 1)
             }
         }

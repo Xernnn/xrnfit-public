@@ -12,43 +12,52 @@ import javax.crypto.spec.GCMParameterSpec
 
 private const val RENEW_AFTER_MS = 7 * 86_400_000L // sessions last 30 days
 
-data class Session(val address: String, val user: String, val cookie: String, val madeAt: Long) {
-    fun isOld(nowMs: Long): Boolean = nowMs - madeAt >= RENEW_AFTER_MS
+/** A sign-in: the session cookie a password was traded for, or a device login ([token]), which has no cookie and isn't renewed. */
+data class Session(val address: String, val user: String, val cookie: String, val madeAt: Long, val token: String? = null) {
+    fun isOld(nowMs: Long): Boolean = token == null && nowMs - madeAt >= RENEW_AFTER_MS
 }
 
-/** Where this phone keeps its sign-in. The password itself is never stored. */
+/** Where this phone keeps its sign-in, sealed. The password itself is never stored. */
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
     val lastAddress: String? get() = prefs.getString(ADDRESS, null)
     val lastUser: String? get() = prefs.getString(USER, null)
 
+    /** Whether a sign-in is kept, without opening it. */
+    val signedIn: Boolean get() = prefs.contains(COOKIE) || prefs.contains(TOKEN)
+
     fun load(): Session? {
         val address = lastAddress ?: return null
         val user = lastUser ?: return null
+        prefs.getString(TOKEN, null)?.let { sealed ->
+            val token = runCatching { Sealed.open(sealed) }.getOrNull() ?: return null
+            return Session(address, user, "", prefs.getLong(MADE_AT, 0), token)
+        }
         val sealed = prefs.getString(COOKIE, null) ?: return null
         val cookie = runCatching { Sealed.open(sealed) }.getOrNull() ?: return null
         return Session(address, user, cookie, prefs.getLong(MADE_AT, 0))
     }
 
     fun save(session: Session) {
-        prefs.edit()
+        val edit = prefs.edit()
             .putString(ADDRESS, session.address)
             .putString(USER, session.user)
-            .putString(COOKIE, Sealed.seal(session.cookie))
             .putLong(MADE_AT, session.madeAt)
-            .apply()
+        if (session.token != null) edit.putString(TOKEN, Sealed.seal(session.token)).remove(COOKIE) else edit.putString(COOKIE, Sealed.seal(session.cookie)).remove(TOKEN)
+        edit.apply()
     }
 
-    /** Keeps the address and name, so signing back in is only the password. */
+    /** Forgets the session or the device login, keeping the address and name, so signing back in is only the password or the login. */
     fun forgetCookie() {
-        prefs.edit().remove(COOKIE).remove(MADE_AT).apply()
+        prefs.edit().remove(COOKIE).remove(TOKEN).remove(MADE_AT).apply()
     }
 
     private companion object {
         const val ADDRESS = "address"
         const val USER = "user"
         const val COOKIE = "cookie"
+        const val TOKEN = "deviceLogin"
         const val MADE_AT = "madeAt"
     }
 }

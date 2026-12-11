@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.xern.xrnfit.R
 import com.xern.xrnfit.data.Profile
 import com.xern.xrnfit.data.Sex
@@ -297,6 +298,8 @@ class ScaleAnswer : BroadcastReceiver() {
     companion object {
         /** Asks about a held weighing in a notification: Save, or Not me. */
         fun ask(context: Context, w: Weighed) {
+            // Android drops a note without POST_NOTIFICATIONS; checked here so lint sees the check.
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             runCatching { notes(context).notify(ASKING, askNote(context, w)) }
         }
 
@@ -306,9 +309,14 @@ class ScaleAnswer : BroadcastReceiver() {
     }
 }
 
-/** Android calls this when the paired scale lights up, even with xrnfit closed. */
+/**
+ * Android calls this when the paired scale lights up, even with xrnfit closed. Android 16 added
+ * onDevicePresenceEvent, but 16 and 17 still send this one beside it whatever the app targets
+ * (CDM's DevicePresenceProcessor sends both), and 14 and 15 send only this, so overriding just this
+ * one starts one weighing a wake on every version.
+ */
 class ScalePresence : CompanionDeviceService() {
-    @Deprecated("Replaced by onDevicePresenceEvent on Android 16; this phone runs 15")
+    @Deprecated("Android 16's onDevicePresenceEvent comes as well; this one alone reaches 14 and 15")
     override fun onDeviceAppeared(associationInfo: AssociationInfo) {
         val address = associationInfo.deviceMacAddress?.toString()?.uppercase(Locale.ROOT) ?: return
         Log.i(TAG, "scale appeared")

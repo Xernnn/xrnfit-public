@@ -16,7 +16,7 @@ class UploadNoteTest {
     }
 
     @Test fun every_kind_of_trouble_is_shown() {
-        listOf(Outcome.NotSignedIn, Outcome.NoHealthConnect, Outcome.NoPermission, Outcome.NeedsOpening, Outcome.Failed("Can't reach the hub"))
+        listOf(Outcome.NotSignedIn, Outcome.LoginRefused, Outcome.NoHealthConnect, Outcome.NoPermission, Outcome.NeedsOpening, Outcome.Failed("Can't reach the hub"))
             .forEach { assertFalse(it.toString(), Uploader.fine(Uploader.describe(it))) }
     }
 }

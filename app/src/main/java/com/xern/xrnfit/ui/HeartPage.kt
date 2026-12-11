@@ -31,7 +31,6 @@ import com.xern.xrnfit.data.HealthDay
 import com.xern.xrnfit.data.HeartDoc
 import com.xern.xrnfit.data.SleepSession
 import com.xern.xrnfit.data.Zone
-import com.xern.xrnfit.data.along
 import com.xern.xrnfit.data.clock
 import com.xern.xrnfit.data.datesFrom
 import com.xern.xrnfit.data.dayTitle
@@ -40,6 +39,10 @@ import com.xern.xrnfit.data.twelveMonthsOf
 import com.xern.xrnfit.data.windowOf
 import com.xern.xrnfit.data.windowTitle
 import com.xern.xrnfit.data.stepBack
+import com.xern.xrnfit.data.backOf
+import com.xern.xrnfit.data.slotOf
+import com.xern.xrnfit.data.twelveMonthsBackOf
+import com.xern.xrnfit.data.windowBackOf
 import com.xern.xrnfit.data.epochOf
 import com.xern.xrnfit.data.hm
 import com.xern.xrnfit.data.maxHeartRate
@@ -78,8 +81,11 @@ fun HeartPage(onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf("day") }
     var back by rememberSaveable { mutableLongStateOf(0) }
     val today = LocalDate.now()
-    val pick: (String) -> Unit = { tab = it; back = 0 }
+    // The day picked on a period's title, as an epoch day: its window is shown with it picked.
+    var focus by rememberSaveable { mutableStateOf<Long?>(null) }
+    val pick: (String) -> Unit = { tab = it; back = 0; focus = null }
     val step: (Long) -> Unit = { back = stepBack(back, it) }
+    val jumpDay: (LocalDate) -> Unit = { back = backOf(it, today) ?: 0 }
     if (tab == "day") {
         val day = today.minusDays(back)
         val samples = rememberDoc<HeartDoc>("api/v1/health/heart-rate?from=$day&to=$day")
@@ -88,13 +94,17 @@ fun HeartPage(onBack: () -> Unit) {
         val days = month.value?.days.orEmpty()
         val view = HeartView(day, today, samples.value.points(), days.firstOrNull { it.date == day.toString() }, night.value?.sessions.orEmpty(), days, model.person?.age)
         CompositionLocalProvider(LocalPageProblem provides problemOf(samples, month, night)) {
-            HeartDayContent(view, tab, pick, step, samples.loading || month.loading, { samples.refresh(); month.refresh(); night.refresh() }, onBack)
+            HeartDayContent(view, tab, pick, step, samples.loading || month.loading, { samples.refresh(); month.refresh(); night.refresh() }, onBack, onJump = jumpDay)
         }
     } else {
         val (from, to) = if (tab == "year") twelveMonthsOf(today, back) else windowOf(tab, today, back)
         val days = rememberDoc<DaysDoc>("api/v1/health/days?from=$from&to=$to")
         CompositionLocalProvider(LocalPageProblem provides problemOf(days)) {
-            HeartPeriodContent(tab, from, to, today, days.value?.days.orEmpty(), pick, step, back > 0, days.loading, days::refresh, onBack)
+            HeartPeriodContent(tab, from, to, today, days.value?.days.orEmpty(), pick, step, back > 0, days.loading, days::refresh, onBack,
+                initialPick = focus?.let { slotOf(from, to, LocalDate.ofEpochDay(it), monthly = tab == "year") },
+                jumpAt = focus?.let(LocalDate::ofEpochDay) ?: to,
+                onJump = { d -> focus = d.toEpochDay(); back = if (tab == "year") twelveMonthsBackOf(today, d) else windowBackOf(tab, today, d) },
+            )
         }
     }
 }
@@ -109,20 +119,20 @@ fun HeartDayContent(
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     initialPick: Int? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
     var picked by remember(v.day) { mutableStateOf(initialPick) }
-    val midnight = midnightOf(v.day)
     val last = v.samples.maxByOrNull { it.first }
     val low = v.samples.minByOrNull { it.second }
     val high = v.samples.maxByOrNull { it.second }
-    val shades = sleepShares(v.sleeps, midnight)
+    val shades = sleepShares(v.sleeps, v.day)
     Page(refreshing, onRefresh) {
         item { DetailBar("Heart rate", onBack) }
         item { Segments(TABS, tab, onTab) }
         item {
             FitCard {
-                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today)
-                val spreads = slotSpreads(v.samples, midnight)
+                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today, v.day, onJump)
+                val spreads = slotSpreads(v.samples, v.day)
                 val slot = picked?.let { i -> spreads.getOrNull(i)?.let { i to it } }
                 if (slot != null) {
                     val (i, s) = slot
@@ -133,7 +143,7 @@ fun HeartDayContent(
                 }
                 Spacer(Modifier.height(14.dp))
                 DayCapsules(
-                    slotRanges(v.samples, midnight), colors.heart,
+                    slotRanges(v.samples, v.day), colors.heart,
                     Modifier.bleed(CHART_BLEED).fillMaxWidth().height(190.dp).pickSlot(48, picked, { picked = it }, axisRight = 28.dp),
                     nights = shades, selected = picked,
                 )
@@ -173,8 +183,10 @@ fun HeartPeriodContent(
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     initialPick: Int? = null,
+    jumpAt: LocalDate? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
-    var picked by remember(tab, from) { mutableStateOf(initialPick) }
+    var picked by remember(tab, from, initialPick) { mutableStateOf(initialPick) }
     val yearly = tab == "year"
     // Only the window's days, whatever the answer held.
     val days = days.filter { it.date >= from.toString() && it.date <= to.toString() }
@@ -192,7 +204,7 @@ fun HeartPeriodContent(
         item { Segments(TABS, tab, onTab) }
         item {
             FitCard {
-                DayStepper(windowTitle(from, to, today, monthly = yearly), step, canForward)
+                DayStepper(windowTitle(from, to, today, monthly = yearly), step, canForward, jumpAt, onJump)
                 val i = picked?.takeIf { it in ranges.indices }
                 if (i != null) {
                     val r = ranges[i]
@@ -207,7 +219,7 @@ fun HeartPeriodContent(
                     selected = picked, scale = true,
                 )
                 val axis = Modifier.bleed(CHART_BLEED).padding(end = RANGE_GUTTER)
-                if (yearly) SlotAxis(months.map { it.first.month.name.take(1) }, nowMonth, axis) else DayAxis(from, to, today, axis)
+                if (yearly) SlotAxis(months.map { it.first.month.name.take(1) }, axis, nowMonth) else DayAxis(from, to, today, axis)
             }
         }
         item {
@@ -224,7 +236,6 @@ fun HeartPeriodContent(
     }
 }
 
-private const val DAY_MS = 86_400_000L
 
 private val DAY_NAME = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
 private val MONTH_YEAR = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH)

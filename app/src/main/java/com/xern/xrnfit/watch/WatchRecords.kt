@@ -15,6 +15,7 @@
  */
 package com.xern.xrnfit.watch
 
+import android.content.Context
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
@@ -41,7 +42,7 @@ import java.time.ZoneOffset
  * again, writes (and so sends to the hub) only the minutes and hours that changed. Kept for the
  * process's life, at most [max] ids, the least recently seen going first.
  */
-class WrittenRecords(private val max: Int = 20_000) {
+class WrittenRecords(private val max: Int = 20_000, private val sleepMinutesFrom: Long = 0) {
     private val last = object : LinkedHashMap<String, Int>(1024, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>) = size > max
     }
@@ -50,8 +51,8 @@ class WrittenRecords(private val max: Int = 20_000) {
     @Synchronized
     fun fresh(parsed: List<Parsed>, version: Long): List<Pair<Record, Int>> {
         // The same records at one fixed version: their hash then depends on what they hold, not when.
-        val keys = WatchRecords.of(parsed, version = 0).map { it.hashCode() }
-        return WatchRecords.of(parsed, version).zip(keys).filter { (r, key) ->
+        val keys = WatchRecords.of(parsed, version = 0, sleepMinutesFrom).map { it.hashCode() }
+        return WatchRecords.of(parsed, version, sleepMinutesFrom).zip(keys).filter { (r, key) ->
             val id = r.metadata.clientRecordId
             id == null || last[id] != key
         }
@@ -63,6 +64,20 @@ class WrittenRecords(private val max: Int = 20_000) {
         for ((r, key) in written) r.metadata.clientRecordId?.let { last[it] = key }
     }
 }
+
+/**
+ * From when (epoch seconds) a sleep's record id is its bed minute rather than its bed hour
+ * ([WatchRecords.sleepId]): the first time a version with minute ids ran. A sleep written under its
+ * hour id before then keeps it, so writing it again replaces that copy instead of adding a second.
+ * Kept apart from [WatchPrefs], which Forget watch clears: a sleep must never change its id.
+ */
+fun sleepIdsByMinuteFrom(context: Context, now: Long = System.currentTimeMillis() / 1000): Long {
+    val prefs = context.getSharedPreferences("watch-records", Context.MODE_PRIVATE)
+    if (!prefs.contains(SLEEP_MINUTES_FROM)) prefs.edit().putLong(SLEEP_MINUTES_FROM, now).commit()
+    return prefs.getLong(SLEEP_MINUTES_FROM, now)
+}
+
+private const val SLEEP_MINUTES_FROM = "sleepMinutesFrom"
 
 object WatchRecords {
     /** Blood oxygen the hub and Health Connect accept, in percent. */
@@ -76,7 +91,11 @@ object WatchRecords {
 
     private fun zoneOf(id: FileId): ZoneOffset = runCatching { ZoneOffset.ofTotalSeconds(id.tzQuarters * 15 * 60) }.getOrDefault(ZoneOffset.UTC)
 
-    fun of(parsed: List<Parsed>, version: Long = System.currentTimeMillis()): List<Record> = parsed.flatMap { p ->
+    /**
+     * [sleepMinutesFrom]: sleeps from this time (epoch seconds) on go by their bed minute, those
+     * before it by their bed hour ([sleepId]).
+     */
+    fun of(parsed: List<Parsed>, version: Long = System.currentTimeMillis(), sleepMinutesFrom: Long = 0): List<Record> = parsed.flatMap { p ->
         when (p) {
             is Parsed.Minutes -> minutes(p.id, p.samples, version)
             is Parsed.Summary -> listOfNotNull(
@@ -85,7 +104,7 @@ object WatchRecords {
                     RestingHeartRateRecord(at, zoneOf(p.id), bpm.toLong(), meta("xw-rest-${p.id.timestamp}", version))
                 },
             )
-            is Parsed.Sleep -> sleep(p, version)
+            is Parsed.Sleep -> sleep(p, version, sleepMinutesFrom)
             is Parsed.Manual -> p.samples.mapNotNull {
                 when {
                     it.kind == ManualKind.HEART_RATE && it.value in 1..250 -> heart("xw-hr-m${it.at}", listOf(it.at to it.value), zoneOf(p.id), version)
@@ -133,7 +152,7 @@ object WatchRecords {
         return HeartRateRecord(start, zone, end, zone, sorted.map { HeartRateRecord.Sample(Instant.ofEpochSecond(it.first), it.second.toLong()) }, meta(clientId, version))
     }
 
-    private fun sleep(p: Parsed.Sleep, version: Long): List<Record> {
+    private fun sleep(p: Parsed.Sleep, version: Long, sleepMinutesFrom: Long): List<Record> {
         val n = p.night
         if (n.wakeTime <= n.bedTime) return emptyList()
         val zone = zoneOf(p.id)
@@ -145,12 +164,22 @@ object WatchRecords {
         }
         val session = SleepSessionRecord(
             Instant.ofEpochSecond(n.bedTime), zone, Instant.ofEpochSecond(n.wakeTime), zone,
-            metadata = meta("xw-sleep-${n.bedTime / 3600}", version), stages = stages,
+            metadata = meta(sleepId(n.bedTime, sleepMinutesFrom), version), stages = stages,
         )
         val beats = n.heartRate.filter { it.second in 1..250 }
         val hearts = beats.groupBy { it.first / 3600 }.map { (hour, inHour) -> heart("xw-hr-s${n.bedTime}-$hour", inHour, zone, version) }
-        return listOf(session) + hearts
+        return listOf<Record>(session) + hearts
     }
+
+    /**
+     * A sleep's record id. The watch sends a night again, longer, with the same bedtime to the
+     * second, and that copy must replace the first; so the id is the bed minute. It was the bed hour,
+     * so two sleeps starting in one hour (a nap split by a short wake) were one record, and the
+     * second half replaced the first. A sleep from before [minutesFrom] keeps its hour id: written
+     * again (a re-sent night, the archive read again), it replaces its copy instead of doubling it.
+     */
+    fun sleepId(bedTime: Long, minutesFrom: Long): String =
+        if (bedTime >= minutesFrom) "xw-sleep-m${bedTime / 60}" else "xw-sleep-${bedTime / 3600}"
 
     private fun stageType(s: SleepStage): Int = when (s) {
         SleepStage.AWAKE -> SleepSessionRecord.STAGE_TYPE_AWAKE

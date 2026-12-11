@@ -65,8 +65,8 @@ class InsightsTest {
     }
 
     @Test fun half_hours_add_up_the_minutes_inside_them() {
-        val day = at("2026-11-15", 0, 0)
-        val h = halfHours(listOf(StepMinute(at("2026-11-15", 8, 10), 40), StepMinute(at("2026-11-15", 8, 29), 2), StepMinute(at("2026-11-15", 8, 30), 5)), day)
+        val day = LocalDate.parse("2026-11-15")
+        val h = halfHours(listOf(StepMinute(at("2026-11-15", 8, 10), 40), StepMinute(at("2026-11-15", 8, 29), 2), StepMinute(at("2026-11-15", 8, 30), 5)), day, zone)
         assertEquals(42L, h[16])
         assertEquals(5L, h[17])
         assertEquals(47L, h.sum())
@@ -96,8 +96,8 @@ class InsightsTest {
     }
 
     @Test fun slot_ranges_hold_each_half_hours_lowest_and_highest() {
-        val day = at("2026-11-15", 0, 0)
-        val r = slotRanges(listOf(at("2026-11-15", 18, 10) to 92.0, at("2026-11-15", 18, 20) to 118.0, at("2026-11-15", 3, 40) to 49.0), day)
+        val day = LocalDate.parse("2026-11-15")
+        val r = slotRanges(listOf(at("2026-11-15", 18, 10) to 92.0, at("2026-11-15", 18, 20) to 118.0, at("2026-11-15", 3, 40) to 49.0), day, zone)
         assertEquals(92.0 to 118.0, r[36])
         assertEquals(49.0 to 49.0, r[7])
         assertNull(r[0])

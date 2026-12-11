@@ -6,6 +6,7 @@
 package com.xern.xrnfit.data
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.max
 import kotlin.math.min
@@ -27,9 +28,10 @@ fun lapsOf(fraction: Double): Laps {
 
 /**
  * How a day's steps stand against the goal: short of it, past it (bronze), one and a half times it
- * (silver), or twice it (gold). Every steps ring and bar takes its colour from this.
+ * (silver), twice it (gold), two and a half times it (diamond), or three times it (master). Every
+ * steps ring and bar takes its colour from this.
  */
-enum class StepTier { UNDER, BRONZE, SILVER, GOLD }
+enum class StepTier { UNDER, BRONZE, SILVER, GOLD, DIAMOND, MASTER }
 
 /** Silver from one and a half times the goal. */
 const val SILVER_TIMES = 1.5
@@ -37,10 +39,28 @@ const val SILVER_TIMES = 1.5
 /** Gold from twice the goal. */
 const val GOLD_TIMES = 2.0
 
+/** Diamond from two and a half times the goal. */
+const val DIAMOND_TIMES = 2.5
+
+/** Master from three times the goal: the ladder's next half-goal rung after diamond. */
+const val MASTER_TIMES = 3.0
+
+/** How many goals a tier starts at: 0 for under the goal, 1 for bronze, up to 3 for master. */
+fun timesOf(tier: StepTier): Double = when (tier) {
+    StepTier.UNDER -> 0.0
+    StepTier.BRONZE -> 1.0
+    StepTier.SILVER -> SILVER_TIMES
+    StepTier.GOLD -> GOLD_TIMES
+    StepTier.DIAMOND -> DIAMOND_TIMES
+    StepTier.MASTER -> MASTER_TIMES
+}
+
 fun stepTier(steps: Double?, goal: Int): StepTier {
     val s = steps?.takeIf { it.isFinite() } ?: return StepTier.UNDER
     val g = goal.coerceAtLeast(1).toDouble()
     return when {
+        s >= MASTER_TIMES * g -> StepTier.MASTER
+        s >= DIAMOND_TIMES * g -> StepTier.DIAMOND
         s >= GOLD_TIMES * g -> StepTier.GOLD
         s >= SILVER_TIMES * g -> StepTier.SILVER
         s >= g -> StepTier.BRONZE
@@ -48,8 +68,33 @@ fun stepTier(steps: Double?, goal: Int): StepTier {
     }
 }
 
-/** Only a gold day gets a tick, on a ring or over a bar; bronze and silver show their colour alone. */
-fun ticked(tier: StepTier): Boolean = tier == StepTier.GOLD
+/** The tier above a day's, and the whole steps still to walk to reach it. */
+data class ToNext(val tier: StepTier, val steps: Long)
+
+/** What a day of [steps] still needs for the next tier ("1,840 to Gold"); null once it is master. */
+fun toNextTier(steps: Double?, goal: Int): ToNext? {
+    val s = steps?.takeIf { it.isFinite() && it > 0 } ?: 0.0
+    val now = stepTier(s, goal)
+    if (now == StepTier.MASTER) return null
+    val next = StepTier.entries[now.ordinal + 1]
+    val need = kotlin.math.ceil(timesOf(next) * goal.coerceAtLeast(1) - s).toLong().coerceAtLeast(1)
+    return ToNext(next, need)
+}
+
+/** A tier's name: "Gold", "Master"; a day under the goal is "None". */
+fun tierWord(tier: StepTier): String = if (tier == StepTier.UNDER) "None" else tier.name.lowercase().replaceFirstChar { it.uppercase() }
+
+/**
+ * What a day (or an average day) of [steps] still needs, in words: "1,840 to Gold"; a master day,
+ * with no tier above, how many goals it walked: "3.2× goal".
+ */
+fun toNextText(steps: Double?, goal: Int): String {
+    val next = toNextTier(steps, goal) ?: return String.format(java.util.Locale.ENGLISH, "%.1f× goal", (steps ?: 0.0) / goal.coerceAtLeast(1))
+    return "${count(next.steps.toDouble())} to ${tierWord(next.tier)}"
+}
+
+/** Only a gold, diamond or master day gets a tick, on a ring or over a bar; bronze and silver show their colour alone. */
+fun ticked(tier: StepTier): Boolean = tier >= StepTier.GOLD
 
 /** The tier a day had reached by the end of each slot, from its steps so far: where the goal fell. */
 fun runningTiers(slots: List<Long>, goal: Int): List<StepTier> {
@@ -105,12 +150,12 @@ fun walks(minutes: List<StepMinute>, cadence: Long = 60, shortest: Int = 10, pau
     return out
 }
 
-/** Steps in each of the day's 48 half hours, from minute (or any finer-than-half-hour) buckets. */
-fun halfHours(buckets: List<StepMinute>, dayStart: Long): LongArray {
+/** Steps in each of [day]'s 48 half hours by the clock ([clockSlot]), from minute (or any finer-than-half-hour) buckets. */
+fun halfHours(buckets: List<StepMinute>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): LongArray {
     val out = LongArray(48)
     for (b in buckets) {
-        val slot = ((b.at - dayStart) / (30 * MINUTE_MS)).toInt()
-        if (slot in 0 until 48) out[slot] += b.steps
+        val slot = clockSlot(b.at, day, zone, 48) ?: continue
+        out[slot] += b.steps
     }
     return out
 }
@@ -155,13 +200,11 @@ fun zones(samples: List<Pair<Long, Double>>, age: Int, longest: Long = 10 * MINU
     return out
 }
 
-/** Each slot's lowest and highest reading, for capsule charts; null for a slot without readings. */
-fun slotRanges(samples: List<Pair<Long, Double>>, dayStart: Long, slots: Int = 48): List<Pair<Double, Double>?> {
-    val width = DAY_MIN * MINUTE_MS / slots
+/** Each slot of [day]'s clock ([clockSlot]): its lowest and highest reading, for capsule charts; null for a slot without readings. */
+fun slotRanges(samples: List<Pair<Long, Double>>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault(), slots: Int = 48): List<Pair<Double, Double>?> {
     val out = MutableList<Pair<Double, Double>?>(slots) { null }
     for ((t, v) in samples) {
-        val slot = ((t - dayStart) / width).toInt()
-        if (slot !in 0 until slots) continue
+        val slot = clockSlot(t, day, zone, slots) ?: continue
         val r = out[slot]
         out[slot] = if (r == null) v to v else min(r.first, v) to max(r.second, v)
     }
@@ -218,6 +261,42 @@ fun usualClock(times: List<Int>): Int? {
 
 /** [a] − [b] in minutes, the short way round the clock: 23:38 against 23:05 is +33. */
 fun clockDiff(a: Int, b: Int): Int = Math.floorMod(a - b + 720, DAY_MIN) - 720
+
+/**
+ * How far some clock times (minutes after midnight) stray from their own average: the standard
+ * deviation in minutes, Mi Fitness's "regularity" and the sleep-regularity studies' measure. The
+ * average is taken round the clock, so 23:30 and 00:30 average to midnight and stray 30 minutes
+ * each, and wake times around noon don't split either. Null with fewer than [MIN_NIGHTS] times.
+ */
+fun clockSpread(times: List<Int>): Int? {
+    if (times.size < MIN_NIGHTS) return null
+    val angles = times.map { it * 2 * Math.PI / DAY_MIN }
+    val mean = Math.floorMod(Math.round(Math.atan2(angles.sumOf { Math.sin(it) }, angles.sumOf { Math.cos(it) }) * DAY_MIN / (2 * Math.PI)).toInt(), DAY_MIN)
+    val offs = times.map { clockDiff(it, mean).toDouble() }
+    val avg = offs.average()
+    return Math.sqrt(offs.sumOf { (it - avg) * (it - avg) } / offs.size).roundToInt()
+}
+
+/** The fewest nights a spread is worth giving for. */
+const val MIN_NIGHTS = 3
+
+/** The spread of bedtimes and of wake times over the last [nights] of a run of nights. */
+data class Regularity(val nights: Int, val bedtime: Int?, val wake: Int?)
+
+/**
+ * Bedtime and wake-time spread over the last 7 and the last 30 of [nights] (oldest first, one a
+ * day: the night, not its naps), each a bedtime and a wake time in clock minutes. The 30 is however
+ * many there are, up to 30; it's left out when that's no more than the 7.
+ */
+fun regularity(nights: List<Pair<Int, Int>>): List<Regularity> {
+    fun over(n: Int): Regularity {
+        val last = nights.takeLast(n)
+        return Regularity(last.size, clockSpread(last.map { it.first }), clockSpread(last.map { it.second }))
+    }
+    val week = over(7)
+    val month = over(30)
+    return if (month.nights > week.nights) listOf(week, month) else listOf(week)
+}
 
 // ---- weight ---------------------------------------------------------------------------------------
 

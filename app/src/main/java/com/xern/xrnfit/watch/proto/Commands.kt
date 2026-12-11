@@ -1,9 +1,10 @@
 /*
  * The commands xrnfit sends the watch and reads back, from Gadgetbridge's Xiaomi services and protos
- * (XiaomiAuthService, XiaomiSystemService, XiaomiHealthService, XiaomiNotificationService;
- * xiaomi.proto and wear_*.proto; AGPL-3.0, https://codeberg.org/Freeyourgadget/Gadgetbridge,
- * commit 3c30da0). Only what xrnfit uses: auth, clock, battery and device info, the user's profile,
- * the heart-rate setting, activity files, notifications and calls.
+ * (XiaomiAuthService, XiaomiSystemService, XiaomiHealthService, XiaomiNotificationService,
+ * XiaomiMusicService, XiaomiScheduleService; xiaomi.proto and wear_*.proto; AGPL-3.0,
+ * https://codeberg.org/Freeyourgadget/Gadgetbridge, commits 3c30da0 and 73640f9). Only what xrnfit
+ * uses: auth, clock, battery and device info, the user's profile, the heart-rate, SpO2 and stress
+ * settings, activity files, notifications and calls, the music screen, and alarms.
  *
  * Every command is Command{type = 1, subtype = 2, one body field, status = 100}.
  */
@@ -21,6 +22,8 @@ class Command(bytes: ByteArray) {
     val system: Pr? get() = pr.msg(4)
     val notification: Pr? get() = pr.msg(9)
     val health: Pr? get() = pr.msg(10)
+    val schedule: Pr? get() = pr.msg(19)
+    val music: Pr? get() = pr.msg(20)
     val dataUpload: Pr? get() = pr.msg(24)
 
     override fun toString() = "$type/$subtype" + (status?.let { " status $it" } ?: "")
@@ -31,6 +34,7 @@ object Type {
     const val SYSTEM = 2
     const val NOTIFICATION = 7
     const val HEALTH = 8
+    const val SCHEDULE = 17
     const val MUSIC = 18
     const val DATA_UPLOAD = 22
 }
@@ -90,8 +94,12 @@ object Commands {
     const val FILES_PAST = 2
     const val FILE_FETCH = 3
     const val FILE_ACK = 5
+    const val SPO2_GET = 8
+    const val SPO2_SET = 9
     const val HEART_RATE_GET = 10
     const val HEART_RATE_SET = 11
+    const val STRESS_GET = 14
+    const val STRESS_SET = 15
 
     /** The owner, for the watch's calories and stride: height cm, weight kg, birthday yyyymmdd, 1 male / 2 female. */
     fun userInfo(heightCm: Int, weightKg: Float, birthday: Int, female: Boolean, age: Int, goalSteps: Int): ByteArray {
@@ -124,8 +132,11 @@ object Commands {
     fun heartRateGet(): ByteArray = command(Type.HEALTH, HEART_RATE_GET)
 
     /** The heart-rate setting with only the interval changed: everything else as the watch reported it. */
-    fun heartRateSet(current: HeartRateConfig, intervalMin: Int?): ByteArray {
-        val c = current
+    fun heartRateSet(current: HeartRateConfig, intervalMin: Int?): ByteArray = heartRateSet(current.copy(intervalMin = intervalMin))
+
+    /** The whole heart-rate setting as [c] has it, the fields the watch didn't report left out as it sent them. */
+    fun heartRateSet(c: HeartRateConfig): ByteArray {
+        val intervalMin = c.intervalMin
         val hr = Pb()
             .bool(1, intervalMin == null)
             .uint(2, intervalMin ?: 0)
@@ -138,6 +149,67 @@ object Commands {
         if (c.irregularRhythm != 0) hr.uint(10, c.irregularRhythm)
         if (c.sleepRespiratoryRate != 0) hr.uint(11, c.sleepRespiratoryRate)
         return command(Type.HEALTH, HEART_RATE_SET, 10, Pb().msg(8, hr))
+    }
+
+    fun spo2Get(): ByteArray = command(Type.HEALTH, SPO2_GET)
+
+    /**
+     * The SpO2 setting as [c] has it: Gadgetbridge's setSpo2Config, which starts from what the watch
+     * reported and changes the mode. The low alert goes back as the watch reported it, or switched
+     * off when it reported none, as Gadgetbridge sends it.
+     */
+    fun spo2Set(c: Spo2Config): ByteArray {
+        val spo2 = Pb()
+        if (c.allDayCapable != null) spo2.uint(1, c.allDayCapable)
+        spo2.uint(2, c.mode)
+        if (c.interval != null) spo2.uint(3, c.interval)
+        spo2.msg(4, Pb().bool(1, c.alarmLowEnabled ?: false).apply { if (c.alarmLowThreshold != null) uint(2, c.alarmLowThreshold) })
+        return command(Type.HEALTH, SPO2_SET, 10, Pb().msg(7, spo2))
+    }
+
+    fun stressGet(): ByteArray = command(Type.HEALTH, STRESS_GET)
+
+    /** The stress setting as [c] has it: all-day tracking and the relax reminder, Gadgetbridge's setStressConfig. */
+    fun stressSet(c: StressConfig): ByteArray {
+        val stress = Pb().bool(1, c.allDay).msg(2, Pb().bool(1, c.relaxReminder).uint(2, c.relaxUnknown2))
+        return command(Type.HEALTH, STRESS_SET, 10, Pb().msg(10, stress))
+    }
+
+    // ---- alarms (XiaomiScheduleService; wear_clock.proto) ----------------------------------------
+
+    const val ALARMS_GET = 0
+    const val ALARM_CREATE = 1
+    const val ALARM_EDIT = 2
+    const val ALARM_DELETE = 4
+
+    /** 17/0: the watch answers with schedule.alarms { alarm { id, details }…, maxAlarms }. */
+    fun alarmsGet(): ByteArray = command(Type.SCHEDULE, ALARMS_GET)
+
+    /** 17/1: schedule.createAlarm. The watch answers 17/1 with the new alarm's id in ackId. */
+    fun alarmCreate(a: WatchAlarm): ByteArray = command(Type.SCHEDULE, ALARM_CREATE, 19, Pb().msg(2, alarmDetails(a)))
+
+    /** 17/2: schedule.editAlarm { id, details }, the alarm the watch knows as [WatchAlarm.id]. */
+    fun alarmEdit(a: WatchAlarm): ByteArray {
+        val id = requireNotNull(a.id) { "an alarm the watch doesn't have yet is created, not edited" }
+        return command(Type.SCHEDULE, ALARM_EDIT, 19, Pb().msg(3, Pb().uint(1, id).msg(2, alarmDetails(a))))
+    }
+
+    /** 17/4: schedule.deleteAlarm { id… }, a repeated field, one entry an id. */
+    fun alarmDelete(ids: List<Int>): ByteArray =
+        command(Type.SCHEDULE, ALARM_DELETE, 19, Pb().msg(5, Pb().apply { ids.forEach { uint(1, it) } }))
+
+    /**
+     * AlarmDetails { time { hour, minute }, repeatMode, repeatFlags, enabled, smart }, as Gadgetbridge's
+     * onSetAlarms fills it: once (0), daily (1), or weekly (5) with the days, which only weekly carries.
+     */
+    private fun alarmDetails(a: WatchAlarm): Pb {
+        val d = Pb().msg(2, Pb().uint(1, a.hour).uint(2, a.minute))
+        when (a.days and WatchAlarm.EVERY_DAY) {
+            0 -> d.uint(3, WatchAlarm.ONCE)
+            WatchAlarm.EVERY_DAY -> d.uint(3, WatchAlarm.DAILY)
+            else -> d.uint(3, WatchAlarm.WEEKLY).uint(4, a.days and WatchAlarm.EVERY_DAY)
+        }
+        return d.bool(5, a.on).uint(7, a.smart)
     }
 
     // ---- notifications (XiaomiNotificationService) ----------------------------------------------
@@ -176,17 +248,32 @@ object Commands {
         return command(Type.NOTIFICATION, NOTIFY, 9, Pb().msg(3, Pb().msg(1, three)))
     }
 
-    // ---- music (XiaomiMusicService): only enough to answer the watch's question ----------------
+    // ---- music (XiaomiMusicService; wear_media.proto) -------------------------------------------
 
+    /** 18/0 from the watch: "what's playing?". While its music screen is open it asks every second until it gets an answer. */
     const val MUSIC_GET = 0
+
+    /** 18/1 to the watch: what's playing, in answer to 18/0 or when it changes. */
     const val MUSIC_STATE = 1
 
+    /** 18/2 from the watch: one of its music buttons, [MediaKey]. */
+    const val MUSIC_KEY = 2
+
     /**
-     * "Nothing is playing", in answer to 18/0. While its music screen is open the watch asks every
-     * second until it gets an answer; xrnfit doesn't control music, so this is all it says.
+     * 18/1: music (20) { musicInfo (1) { state 1, volume 2, track 4, artist 5, position 6, duration 7 } },
+     * as Gadgetbridge's sendMusicStateToDevice builds it: with nothing playing only the state and
+     * the volume, otherwise every field, even an empty title. Seconds for position and duration.
      */
-    fun nothingPlaying(volumePercent: Int): ByteArray =
-        command(Type.MUSIC, MUSIC_STATE, 20, Pb().msg(1, Pb().uint(1, 0).uint(2, volumePercent.coerceIn(0, 100))))
+    fun music(m: WatchMusic): ByteArray {
+        val info = Pb().uint(1, m.state.code).uint(2, m.volume.coerceIn(0, 100))
+        if (m.state != WatchMusic.State.NOTHING) {
+            info.string(4, m.track).string(5, m.artist).uint(6, m.positionS.coerceAtLeast(0)).uint(7, m.durationS.coerceAtLeast(0))
+        }
+        return command(Type.MUSIC, MUSIC_STATE, 20, Pb().msg(1, info))
+    }
+
+    /** "Nothing is playing", with the phone's media volume. */
+    fun nothingPlaying(volumePercent: Int): ByteArray = music(WatchMusic(WatchMusic.State.NOTHING, volumePercent))
 
     fun dismiss(id: Int, packageName: String, key: String?): ByteArray {
         val nid = Pb().uint(1, id).string(2, packageName).apply { if (key != null) string(4, key) }
@@ -198,9 +285,16 @@ object Commands {
 data class HeartRateConfig(
     /** Null when measuring is off; 0 = "smart". */
     val intervalMin: Int?,
+    /**
+     * Advanced sleep monitoring (Gadgetbridge's advancedMonitoring, field 5): the watch uses heart rate
+     * to tell the stages apart. Off, as Mi Fitness left the owner's watch, its sleep files held only
+     * awake, light and deep: no REM in 56 of them (2026-11-16 to 12-01).
+     */
     val sleepDetection: Boolean = true,
     val breathingScore: Int = 0,
+    /** The high heart-rate alert: the watch buzzes above this many beats a minute; 0 = off. */
     val alarmHigh: Int = 0,
+    /** The low heart-rate alert: the watch buzzes below this many beats a minute; 0 = off. */
     val alarmLow: Int = 0,
     val irregularRhythm: Int = 0,
     val sleepRespiratoryRate: Int = 0,
@@ -219,6 +313,156 @@ data class HeartRateConfig(
                 sleepRespiratoryRate = hr.int(11) ?: 0,
             )
         }
+    }
+}
+
+/**
+ * The watch's SpO2 setting, as 8/8 reports it (Gadgetbridge's SpO2 message). Fields the watch left
+ * out stay null and are left out when it's sent back.
+ */
+data class Spo2Config(
+    /** 1 when the watch offers all-day measuring. */
+    val allDayCapable: Int? = null,
+    /** [OFF], [SLEEP] or [ALL_DAY]. */
+    val mode: Int = OFF,
+    /** Minutes between all-day readings, 10 or 30; 0 on a watch whose screen has a plain all-day switch. */
+    val interval: Int? = null,
+    val alarmLowEnabled: Boolean? = null,
+    val alarmLowThreshold: Int? = null,
+) {
+    /** The watch offers all-day measuring. */
+    val offersAllDay: Boolean get() = (allDayCapable ?: 0) != 0
+
+    /**
+     * The watch has a choice of off, sleep only and all day. One that reports no interval has a plain
+     * all-day switch instead, and Gadgetbridge sends it only off or all day.
+     */
+    val modeChoice: Boolean get() = (interval ?: 0) != 0
+
+    companion object {
+        const val OFF = 0
+        const val SLEEP = 1
+        const val ALL_DAY = 2
+
+        fun from(health: Pr?): Spo2Config? {
+            val spo2 = health?.msg(7) ?: return null
+            val low = spo2.msg(4)
+            return Spo2Config(
+                allDayCapable = spo2.int(1),
+                mode = spo2.int(2) ?: OFF,
+                interval = spo2.int(3),
+                alarmLowEnabled = low?.bool(1),
+                alarmLowThreshold = low?.int(2),
+            )
+        }
+    }
+}
+
+/** The watch's stress setting, as 8/14 reports it: all-day tracking, and the relax reminder kept as it is. */
+data class StressConfig(
+    val allDay: Boolean,
+    val relaxReminder: Boolean = false,
+    /** RelaxReminder's unknown2, 0 on every watch Gadgetbridge has seen; sent back as reported. */
+    val relaxUnknown2: Int = 0,
+) {
+    companion object {
+        fun from(health: Pr?): StressConfig? {
+            val stress = health?.msg(10) ?: return null
+            val relax = stress.msg(2)
+            return StressConfig(stress.bool(1) ?: false, relax?.bool(1) ?: false, relax?.int(2) ?: 0)
+        }
+    }
+}
+
+/**
+ * The SpO2 setting xrnfit wants: [mode] null leaves it as the watch has it. A mode the watch doesn't
+ * offer (all day on one without it, sleep only on one with the plain switch) leaves it too.
+ */
+fun wantedSpo2(current: Spo2Config, mode: Int?): Spo2Config {
+    if (mode == null || mode == current.mode) return current
+    val offered = when (mode) {
+        Spo2Config.OFF -> true
+        Spo2Config.SLEEP -> current.modeChoice
+        Spo2Config.ALL_DAY -> current.offersAllDay
+        else -> false
+    }
+    return if (offered) current.copy(mode = mode) else current
+}
+
+/** The stress setting xrnfit wants: [allDay] null leaves it as the watch has it. */
+fun wantedStress(current: StressConfig, allDay: Boolean?): StressConfig = current.copy(allDay = allDay ?: current.allDay)
+
+/**
+ * One of the watch's alarms (AlarmInfo). [id] is the watch's own, from 1; null for one made on the
+ * phone that the watch hasn't been sent yet. [days] is Gadgetbridge's Alarm.repetition: Monday 1,
+ * Tuesday 2, … Sunday 64, 0 for once and 127 for every day. [smart] is the watch's 1 smart, 2 normal,
+ * kept as the watch has it.
+ */
+@kotlinx.serialization.Serializable
+data class WatchAlarm(
+    val id: Int? = null,
+    val hour: Int,
+    val minute: Int,
+    val days: Int = 0,
+    val on: Boolean = true,
+    val smart: Int = NORMAL,
+) {
+    /** The same alarm as far as the owner can tell: the time, the days and the switch. */
+    fun sameAs(o: WatchAlarm): Boolean = hour == o.hour && minute == o.minute && days == o.days && on == o.on
+
+    companion object {
+        const val ONCE = 0
+        const val DAILY = 1
+        const val WEEKLY = 5
+        const val SMART = 1
+        const val NORMAL = 2
+        const val EVERY_DAY = 127
+
+        /** schedule.alarms from 17/0: the alarms in the watch's order, and how many it holds (10 on the Redmi Watch 5 Active's kin). */
+        fun list(schedule: Pr?): Pair<List<WatchAlarm>, Int?>? {
+            val alarms = schedule?.msg(1) ?: return null
+            val list = alarms.msgs(1).mapNotNull { info ->
+                val id = info.int(1) ?: return@mapNotNull null
+                val d = info.msg(2) ?: return@mapNotNull null
+                val time = d.msg(2)
+                val days = when (d.int(3) ?: ONCE) {
+                    DAILY -> EVERY_DAY
+                    WEEKLY -> (d.int(4) ?: 0) and EVERY_DAY
+                    else -> 0
+                }
+                WatchAlarm(id, (time?.int(1) ?: 0).coerceIn(0, 23), (time?.int(2) ?: 0).coerceIn(0, 59), days, d.bool(5) ?: false, d.int(7) ?: NORMAL)
+            }
+            return list to alarms.int(2)
+        }
+    }
+}
+
+/** What the watch's music screen shows (MusicInfo). [volume] is the phone's media volume, 0-100. */
+data class WatchMusic(
+    val state: State,
+    val volume: Int,
+    val track: String = "",
+    val artist: String = "",
+    val positionS: Int = 0,
+    /** 0 when the player doesn't say (a live stream). */
+    val durationS: Int = 0,
+) {
+    enum class State(val code: Int) { NOTHING(0), PLAYING(1), PAUSED(2) }
+}
+
+/** The watch's music buttons (MediaKey.key), Gadgetbridge's BUTTON_*. There's no 2 and no play/pause toggle. */
+enum class MediaKey(val code: Int) {
+    PLAY(0),
+    PAUSE(1),
+    PREVIOUS(3),
+    NEXT(4),
+
+    /** Volume up or down: the watch sends the volume it wants, and the phone steps towards it. */
+    VOLUME(5),
+    ;
+
+    companion object {
+        fun of(code: Int): MediaKey? = entries.firstOrNull { it.code == code }
     }
 }
 
@@ -267,6 +511,32 @@ object Reports {
         return Triple(ack?.int(2) ?: -1, ack?.int(4) ?: 0, ack?.int(5))
     }
 
+    /** 18/2: the button's code, and the volume the watch asks for (MediaKey.volume; for the volume buttons). */
+    fun mediaKey(command: Command): Pair<Int, Int?>? {
+        val key = command.music?.msg(2) ?: return null
+        return (key.int(1) ?: return null) to key.int(2)
+    }
+
     /** 8/1 and 8/2: the activity files the watch holds, as 7-byte ids back to back. */
     fun fileIds(health: Pr?): ByteArray = health?.bytes(2) ?: ByteArray(0)
 }
+
+/**
+ * The heart-rate setting xrnfit wants, from what the watch reported and the owner's choices on the
+ * Watch page: [every] null leaves the interval as it is (-1 off, 0 smart, else minutes),
+ * [advancedSleep] null leaves advanced sleep monitoring as it is, and [alertHigh] and [alertLow]
+ * null leave the heart-rate alerts as they are (0 off, else the beats a minute that make the watch
+ * buzz). Equal to [current] when there's nothing to send.
+ */
+fun wantedHeartRate(
+    current: HeartRateConfig,
+    every: Int?,
+    advancedSleep: Boolean?,
+    alertHigh: Int? = null,
+    alertLow: Int? = null,
+): HeartRateConfig = current.copy(
+    intervalMin = if (every == null) current.intervalMin else every.takeIf { it >= 0 },
+    sleepDetection = advancedSleep ?: current.sleepDetection,
+    alarmHigh = alertHigh?.coerceAtLeast(0) ?: current.alarmHigh,
+    alarmLow = alertLow?.coerceAtLeast(0) ?: current.alarmLow,
+)

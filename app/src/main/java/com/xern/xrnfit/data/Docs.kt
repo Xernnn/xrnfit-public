@@ -47,6 +47,8 @@ data class Weighing(
     val kg: Double,
     val impedance: Double? = null,
     val source: String = "",
+    /** The record's id under [source], which deleting it needs; a hub from before 2026-11-27 leaves it out. */
+    val id: String? = null,
     /**
      * Body figures (xrnhub "body"): the old scale app's whole panel, brought by the history
      * importer, or since 0.7.0 the scale's own body fat alone ("fat").

@@ -44,6 +44,17 @@ class RecordsTest {
         assertTrue(Regex("[a-z][a-z0-9.-]{0,59}").matches(sourceOf("9lives.app", "x")!!))
     }
 
+    // Each Health Connect update named the phone's step counter anew, and the hub kept each name cut to 60 characters.
+    @Test fun the_phones_own_step_counter_is_one_source_whatever_health_connect_calls_it() {
+        val names = listOf(
+            "com.android.healthconnect.phone",
+            "com.android.healthconnect.phone.stepcounter.v1.example.long.name.past.sixty.characters",
+            "com.android.healthconnect.phone.stepcounter.v2.example.long.name.past.sixty.characters",
+        )
+        assertEquals(listOf("phone", "phone", "phone"), names.map { sourceOf(it, "com.xern.xrnfit") })
+        assertEquals("com.android.healthconnect.controller", sourceOf("com.android.healthconnect.controller", "com.xern.xrnfit"))
+    }
+
     @Test fun health_connect_stages_read_as_the_hub_names_them() {
         assertEquals(listOf("asleep", "awake", "asleep", "awake", "light", "deep", "rem", "awake"), (0..7).map(::stageName))
     }

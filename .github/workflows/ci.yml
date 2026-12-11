@@ -1,9 +1,15 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Once per PR (no second run on the merge to the main branch), and a newer push to a PR cancels
+# its older run: private repos get 2,000 free Actions minutes a month, and the November sweeps
+# used them up. Run it on the main branch by hand with "Run workflow" (workflow_dispatch).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -19,5 +25,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+      - name: The Android 37.2 platform
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null
       - name: Unit tests and a debug build
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain

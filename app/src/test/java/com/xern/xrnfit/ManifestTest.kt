@@ -81,6 +81,18 @@ class ManifestTest {
         assertEquals(0, answer.getElementsByTagName("intent-filter").length)
     }
 
+    @Test fun an_update_goes_through_androids_installer_and_its_answer_through_no_other_app() {
+        val asked = permissions()
+        assertTrue("android.permission.REQUEST_INSTALL_PACKAGES" in asked)
+        // Installing without the owner's say, or installing other apps, isn't something xrnfit asks for.
+        assertFalse("android.permission.INSTALL_PACKAGES" in asked)
+        assertFalse("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" in asked)
+        val nodes = manifest.getElementsByTagName("receiver")
+        val result = (0 until nodes.length).map { nodes.item(it) as Element }.single { it.getAttributeNS(android, "name") == ".data.UpdateResultReceiver" }
+        assertEquals("false", result.getAttributeNS(android, "exported"))
+        assertEquals(0, result.getElementsByTagName("intent-filter").length)
+    }
+
     @Test fun nothing_is_sent_in_the_clear() {
         val config = xml("src/main/res/xml/network_security.xml").getElementsByTagName("base-config").item(0) as Element
         assertEquals("false", config.getAttribute("cleartextTrafficPermitted"))

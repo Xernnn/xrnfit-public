@@ -1,7 +1,9 @@
 package com.xern.xrnfit.data
 
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -22,19 +24,39 @@ fun HeartDay.toSpread3(): Spread3? {
 }
 
 /**
- * Each of [slots] equal slots of the day from [dayStart]: the lowest, mean and highest reading in it,
- * or null for a slot without one. Readings before [dayStart] or after the day are left out.
+ * Which of [slots] equal parts of [day]'s clock [t] is in, or null when it's on another day. By the
+ * clock, not by the time since midnight: the day daylight saving starts has 23 hours and the day it
+ * ends 25, and counting from midnight put everything after the change an hour out (and in April left
+ * the day's last hour off the chart).
  */
-fun slotSpreads(samples: List<Pair<Long, Double>>, dayStart: Long, slots: Int = 48): List<Spread3?> {
-    val width = DAY_MS / slots
+fun clockSlot(t: Long, day: LocalDate, zone: ZoneId, slots: Int): Int? {
+    val local = Instant.ofEpochMilli(t).atZone(zone)
+    if (local.toLocalDate() != day) return null
+    return (local.toLocalTime().toSecondOfDay().toLong() * slots / 86_400L).toInt()
+}
+
+/** Where [t] is on [day]'s clock, 0 at midnight to 1 at the next ([clockSlot]); 0 before the day, 1 after it. */
+fun clockShare(t: Long, day: LocalDate, zone: ZoneId): Float {
+    val local = Instant.ofEpochMilli(t).atZone(zone)
+    val date = local.toLocalDate()
+    return when {
+        date.isBefore(day) -> 0f
+        date.isAfter(day) -> 1f
+        else -> local.toLocalTime().toSecondOfDay() / 86_400f
+    }
+}
+
+/**
+ * Each of [slots] equal slots of [day]'s clock: the lowest, mean and highest reading in it, or null
+ * for a slot without one. Readings on other days are left out.
+ */
+fun slotSpreads(samples: List<Pair<Long, Double>>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault(), slots: Int = 48): List<Spread3?> {
     val sums = DoubleArray(slots)
     val counts = IntArray(slots)
     val lows = DoubleArray(slots) { Double.MAX_VALUE }
     val highs = DoubleArray(slots) { -Double.MAX_VALUE }
     for ((t, v) in samples) {
-        if (t < dayStart) continue
-        val slot = ((t - dayStart) / width).toInt()
-        if (slot !in 0 until slots) continue
+        val slot = clockSlot(t, day, zone, slots) ?: continue
         sums[slot] += v
         counts[slot] += 1
         lows[slot] = min(lows[slot], v)
@@ -95,10 +117,52 @@ fun sleepSpans(sessions: List<SleepSession>): List<Pair<Long, Long>> = sessions.
     if (b > a) a to b else null
 }
 
-/** Each sleep that falls on the day from [dayStart], as shares of the day (0 to 1), for shading a chart. */
-fun sleepShares(sessions: List<SleepSession>, dayStart: Long): List<ClosedFloatingPointRange<Float>> =
-    sleepSpans(sessions).map { (a, b) -> along(a, dayStart, dayStart + DAY_MS)..along(b, dayStart, dayStart + DAY_MS) }
+/** Each sleep that falls on [day], as shares of its clock (0 to 1, [clockShare]), for shading a chart. */
+fun sleepShares(sessions: List<SleepSession>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<ClosedFloatingPointRange<Float>> =
+    sleepSpans(sessions).map { (a, b) -> clockShare(a, day, zone)..clockShare(b, day, zone) }
         .filter { it.endInclusive > it.start }
+
+/**
+ * The sleeps a day at a time, oldest day first: each day's (the day it ended on, as the hub files it)
+ * night and naps, oldest first.
+ */
+fun sleepDays(sessions: List<SleepSession>): List<List<SleepSession>> =
+    sessions.groupBy { it.day }.toSortedMap().values.map { sleeps -> sleeps.sortedBy { epochOf(it.start) ?: 0L } }
+
+/** A day's night: the longest of its sleeps. The others are naps. */
+fun nightOf(sleeps: List<SleepSession>): SleepSession? = sleeps.maxByOrNull { it.minutes }
+
+/** A sleep this long counts as a night whenever it starts. */
+const val NIGHT_MINUTES = 180.0
+
+/**
+ * A day's night for the bedtime figures (regularity): its longest sleep, if that looks like a night,
+ * three hours or more, or starting between 18:00 and 06:00. A day the watch caught only a nap has
+ * none, so a 14:00 "bedtime" doesn't spread the usual one by hours.
+ */
+fun bedtimeNightOf(sleeps: List<SleepSession>, zone: ZoneId = ZoneId.systemDefault()): SleepSession? =
+    nightOf(sleeps)?.takeIf { s ->
+        s.minutes >= NIGHT_MINUTES || epochOf(s.start)?.let { Instant.ofEpochMilli(it).atZone(zone).hour.let { h -> h >= 18 || h < 6 } } == true
+    }
+
+/** Minutes asleep in all of a day's sleeps, the night and the naps; null without any. */
+fun asleepIn(sleeps: List<SleepSession>): Double? = sleeps.takeIf { it.isNotEmpty() }?.sumOf { it.minutes }
+
+/**
+ * Which of [arcs] (minutes after midnight, from and to, round the clock) a tap at [minute] lands on,
+ * counting [slack] minutes past either end so a short nap is easy to hit; where two reach it, the one
+ * whose middle is nearer. Null for none.
+ */
+fun arcAt(minute: Int, arcs: List<Pair<Int, Int>>, slack: Int): Int? {
+    fun apart(a: Int, b: Int) = Math.floorMod(a - b, 1440).let { min(it, 1440 - it) }
+    return arcs.indices.filter { i ->
+        val (from, to) = arcs[i]
+        Math.floorMod(minute - from + slack, 1440) <= Math.floorMod(to - from, 1440) + 2 * slack
+    }.minByOrNull { i ->
+        val (from, to) = arcs[i]
+        apart(minute, from + Math.floorMod(to - from, 1440) / 2)
+    }
+}
 
 /**
  * Readings split by whether they fell in one of [nights] (epoch ms start to end): (asleep, awake).
@@ -151,6 +215,44 @@ fun records(days: List<Pair<LocalDate, Double?>>, goal: Double?): Records {
     return Records(best, total, counted, onGoal, longest, run)
 }
 
+/**
+ * A run of days by step tier: how many days reached each tier ([counts], by [StepTier.ordinal]; a day
+ * under the goal counts as [StepTier.UNDER], a day without a figure not at all), the period's own
+ * tier from its average day (its total against the goal times the days with a figure), and its best day.
+ */
+data class TierTally(val counts: List<Int>, val average: Double?, val tier: StepTier, val best: Pair<LocalDate, Double>?) {
+    fun of(tier: StepTier): Int = counts[tier.ordinal]
+
+    /** Days with a figure. */
+    val days: Int get() = counts.sum()
+}
+
+fun tierTally(days: List<Pair<LocalDate, Double?>>, goal: Int): TierTally {
+    val seen = days.mapNotNull { (d, v) -> v?.takeIf { it.isFinite() && it > 0 }?.let { d to it } }
+    val counts = IntArray(StepTier.entries.size)
+    seen.forEach { counts[stepTier(it.second, goal).ordinal] += 1 }
+    val average = seen.takeIf { it.isNotEmpty() }?.map { it.second }?.average()
+    return TierTally(counts.toList(), average, average?.let { stepTier(it, goal) } ?: StepTier.UNDER, seen.maxByOrNull { it.second })
+}
+
+/**
+ * Days in a row on the steps goal up to [day], the current streak beside the steps ring. [day]
+ * counts once it's on the goal; while it's [today] and not there yet, the run up to the day before
+ * stands, as the day isn't over (so the streak doesn't drop to 0 every morning, as
+ * [Records.currentRun] would). A day missing from [steps] or without a figure breaks the run, as a
+ * day short of the goal does.
+ */
+fun streak(steps: Map<LocalDate, Double?>, goal: Int, day: LocalDate, today: LocalDate): Int {
+    fun onGoal(d: LocalDate) = stepTier(steps[d], goal) != StepTier.UNDER
+    var d = if (!onGoal(day) && day == today) day.minusDays(1) else day
+    var run = 0
+    while (onGoal(d)) {
+        run += 1
+        d = d.minusDays(1)
+    }
+    return run
+}
+
 /** The mean of each month's days that have a figure, or null for a month without any. */
 fun monthlyMeans(days: List<Pair<LocalDate, Double?>>): List<Pair<YearMonth, Double?>> =
     days.groupBy { YearMonth.from(it.first) }.toSortedMap().map { (m, ds) ->
@@ -194,4 +296,3 @@ fun wholeShares(counts: IntArray): IntArray {
     return out
 }
 
-private const val DAY_MS = 86_400_000L

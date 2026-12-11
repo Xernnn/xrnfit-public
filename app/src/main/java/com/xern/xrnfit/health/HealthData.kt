@@ -49,17 +49,10 @@ class HealthData(private val context: Context) {
 
     suspend fun changes(token: String): ChangesResponse = client.getChanges(token)
 
-    /** Every record since [since] of each kind that [readable] allows, a page at a time. */
-    suspend fun readAll(since: Instant, readable: Set<String>, each: suspend (List<Record>) -> Unit) {
-        val filter = TimeRangeFilter.after(since)
-        readKind(StepsRecord::class, filter, readable, each)
-        readKind(HeartRateRecord::class, filter, readable, each)
-        readKind(RestingHeartRateRecord::class, filter, readable, each)
-        readKind(SleepSessionRecord::class, filter, readable, each)
-        readKind(WeightRecord::class, filter, readable, each)
-        readKind(OxygenSaturationRecord::class, filter, readable, each)
-        readKind(DistanceRecord::class, filter, readable, each)
-        readKind(ActiveCaloriesBurnedRecord::class, filter, readable, each)
+    /** Every record of [kind] (one of [KINDS]) since [since], if [readable] allows it, a page at a time in ascending time. */
+    suspend fun readAll(kind: String, since: Instant, readable: Set<String>, each: suspend (List<Record>) -> Unit) {
+        val type = KINDS[kind] ?: return
+        readKind(type, TimeRangeFilter.after(since), readable, each)
     }
 
     private suspend fun <T : Record> readKind(
@@ -84,6 +77,11 @@ class HealthData(private val context: Context) {
         client.insertRecords(listOf(WeightRecord(at, ZoneId.systemDefault().rules.getOffset(at), Mass.kilograms(kg), metadata)))
     }
 
+    /** Takes a weighing xrnfit wrote out of Health Connect, by its client id. */
+    suspend fun deleteWeight(clientId: String) {
+        client.deleteRecords(WeightRecord::class, recordIdsList = emptyList(), clientRecordIdsList = listOf(clientId))
+    }
+
     /**
      * The watch's records; their client ids make a second write of the same data replace the first.
      * Only kinds xrnfit may write go: one record of a kind not allowed would refuse its whole chunk.
@@ -99,6 +97,31 @@ class HealthData(private val context: Context) {
     companion object {
         private const val PAGE = 1000
         private const val WRITE_CHUNK = 500
+
+        /** The kinds a full read for the hub takes, in order, by the names their cursors are kept under. */
+        val KINDS: Map<String, KClass<out Record>> = linkedMapOf(
+            "steps" to StepsRecord::class,
+            "heart" to HeartRateRecord::class,
+            "resting" to RestingHeartRateRecord::class,
+            "sleep" to SleepSessionRecord::class,
+            "weight" to WeightRecord::class,
+            "spo2" to OxygenSaturationRecord::class,
+            "distance" to DistanceRecord::class,
+            "energy" to ActiveCaloriesBurnedRecord::class,
+        )
+
+        /** When a record was, for a full read's cursor: its time, or its start. */
+        fun timeOf(record: Record): Long = when (record) {
+            is StepsRecord -> record.startTime
+            is HeartRateRecord -> record.startTime
+            is RestingHeartRateRecord -> record.time
+            is SleepSessionRecord -> record.startTime
+            is WeightRecord -> record.time
+            is OxygenSaturationRecord -> record.time
+            is DistanceRecord -> record.startTime
+            is ActiveCaloriesBurnedRecord -> record.startTime
+            else -> Instant.EPOCH
+        }.toEpochMilli()
 
         private val ACTIVITY: Set<KClass<out Record>> = setOf(DistanceRecord::class, ActiveCaloriesBurnedRecord::class)
 

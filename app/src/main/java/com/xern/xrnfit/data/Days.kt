@@ -69,6 +69,40 @@ fun periodTitle(tab: String, from: LocalDate, to: LocalDate, today: LocalDate): 
     else -> from.year.toString()
 }
 
+/**
+ * How many periods before today's the [tab] period holding [date] is ([periodOf]'s back): where a
+ * date picked on the title jumps to. A date after today goes to today's period.
+ */
+fun periodBackOf(tab: String, today: LocalDate, date: LocalDate): Long = when (tab) {
+    "week" -> ChronoUnit.WEEKS.between(weekOf(date).first, weekOf(today).first)
+    "month" -> ChronoUnit.MONTHS.between(YearMonth.from(date), YearMonth.from(today))
+    else -> (today.year - date.year).toLong()
+}.coerceAtLeast(0)
+
+/** The [windowOf] back of the window holding [date]: the last 7, 30, 90 or 365 days, or whole windows before. */
+fun windowBackOf(tab: String, today: LocalDate, date: LocalDate): Long =
+    (ChronoUnit.DAYS.between(date, today) / windowDays(tab)).coerceAtLeast(0)
+
+/** The [twelveMonthsOf] back of the twelve months holding [date]. */
+fun twelveMonthsBackOf(today: LocalDate, date: LocalDate): Long =
+    (ChronoUnit.MONTHS.between(YearMonth.from(date), YearMonth.from(today)) / 12).coerceAtLeast(0)
+
+/**
+ * Which slot of a chart from [from] to [to] holds [date]: its day, or its month when the chart is
+ * [monthly]; null when the date is outside the chart.
+ */
+fun slotOf(from: LocalDate, to: LocalDate, date: LocalDate, monthly: Boolean = false): Int? {
+    if (date.isBefore(from) || date.isAfter(to)) return null
+    return if (monthly) ChronoUnit.MONTHS.between(YearMonth.from(from), YearMonth.from(date)).toInt() else ChronoUnit.DAYS.between(from, date).toInt()
+}
+
+/**
+ * For a line of dated points (oldest first), the one on [date], else the nearest to it (the earlier
+ * of two as near); null for no points. A weighing picked by its date on the title.
+ */
+fun nearestIndex(dates: List<LocalDate>, date: LocalDate): Int? =
+    dates.indices.minByOrNull { kotlin.math.abs(ChronoUnit.DAYS.between(dates[it], date)) }
+
 /** How many days a line chart's tab spans: a week, 30 days, 90 days, a year. */
 fun windowDays(tab: String): Long = when (tab) {
     "week" -> 7

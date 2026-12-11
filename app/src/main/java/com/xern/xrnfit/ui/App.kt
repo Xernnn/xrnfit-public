@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xern.xrnfit.AppModel
+import com.xern.xrnfit.Landing
 import com.xern.xrnfit.R
 import com.xern.xrnfit.scale.ScaleNow
 import com.xern.xrnfit.scale.ScaleService
@@ -96,13 +97,28 @@ private fun Main() {
     LaunchedEffect(scale) {
         if (scale is ScaleNow.Measuring || scale is ScaleNow.Held) weighing = true
     }
+    // A notification's tab: Me, for an update that's ready.
+    val landing by Landing.tab.collectAsState()
+    LaunchedEffect(landing) {
+        landing?.let {
+            tab = it
+            open = null
+            Landing.done()
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Each time xrnfit comes to the front: access may have changed in Health Connect, and an
     // upload with the app on screen always may read.
     LaunchedEffect(Unit) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             model.refreshPermissions()
+            // HyperOS turned Autostart off with the update: the first opening after one shows its row.
+            if (model.takeUpdated() && model.autostartOff) {
+                tab = "devices"
+                open = null
+            }
             model.uploadNow()
+            model.lookForUpdate()
         }
     }
     Scaffold(

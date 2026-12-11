@@ -33,12 +33,20 @@ class CallWatcher(private val context: Context) {
         override fun onReceive(c: Context, intent: Intent) = onPhoneState(intent)
     }
 
+    private var started = false
+
+    /** Listens for calls, once, when the phone permission is granted; until then it's asked again when settings change. */
+    @Synchronized
     fun start() {
+        if (started || !granted(Manifest.permission.READ_PHONE_STATE)) return
         ContextCompat.registerReceiver(context, receiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        started = true
     }
 
+    @Synchronized
     fun stop() {
         runCatching { context.unregisterReceiver(receiver) }
+        started = false
     }
 
     private fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED

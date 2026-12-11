@@ -1,15 +1,19 @@
 package com.xern.xrnfit
 
 import android.app.Application
-import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xern.xrnfit.data.AppUpdater
 import com.xern.xrnfit.data.Hub
 import com.xern.xrnfit.data.HubProblem
+import com.xern.xrnfit.data.BatterySaver
+import com.xern.xrnfit.data.OemAutostart
+import com.xern.xrnfit.data.PageCache
 import com.xern.xrnfit.data.Person
 import com.xern.xrnfit.data.Profile
 import com.xern.xrnfit.data.Sex
@@ -19,13 +23,18 @@ import com.xern.xrnfit.data.SessionStore
 import com.xern.xrnfit.data.SignedOut
 import com.xern.xrnfit.data.TooSoon
 import com.xern.xrnfit.data.askForSession
+import com.xern.xrnfit.data.checkDeviceLogin
+import com.xern.xrnfit.data.deviceLoginOf
 import com.xern.xrnfit.data.docJson
 import com.xern.xrnfit.data.normalAddress
-import com.xern.xrnfit.health.GADGETBRIDGE
 import com.xern.xrnfit.health.HealthData
 import com.xern.xrnfit.watch.WatchPrefs
+import com.xern.xrnfit.watch.WatchRevive
 import com.xern.xrnfit.watch.WatchService
+import com.xern.xrnfit.scale.DeleteQueue
 import com.xern.xrnfit.scale.Pairing
+import com.xern.xrnfit.scale.deletionOf
+import com.xern.xrnfit.scale.lastKept
 import com.xern.xrnfit.scale.ScaleNow
 import com.xern.xrnfit.scale.ScalePrefs
 import com.xern.xrnfit.scale.ScaleState
@@ -43,6 +52,7 @@ import kotlinx.serialization.KSerializer
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val store = SessionStore(app)
     private val pages = ConcurrentHashMap<String, Any>()
+    private val disk = PageCache(java.io.File(app.filesDir, "pages"))
     val health = HealthData(app)
     private val uploader = Uploader(app)
 
@@ -54,7 +64,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     var uploadNote by mutableStateOf(uploader.lastOutcome)
         private set
-    var lastUpload by mutableStateOf(uploader.lastDone)
+    var lastUpload by mutableLongStateOf(uploader.lastDone)
         private set
 
     /** Goes up after each upload, so pages ask the hub again. */
@@ -122,12 +132,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val user: String get() = store.lastUser ?: BuildConfig.DEFAULT_USER
     val canReadHealth: Boolean get() = granted.any { it in HealthData.READ }
 
-    private val hub: Hub? get() = session?.let { Hub(it.address, it.cookie) }
+    private val hub: Hub? get() = session?.let { Hub(it.address, it.cookie, it.token) }
 
     init {
         if (session != null) UploadJob.start(app)
         renewIfOld()
-        // Opening the app brings the watch's link back if Android stopped it.
+        // Opening the app brings the watch's link back if Android stopped it, and lets the hourly job try again.
+        WatchRevive.reset(app)
         WatchService.start(app)
         // A weighing still waiting for "Save" or "Not me" opens the weigh-in sheet.
         Whose.live(ScalePrefs(app).held, System.currentTimeMillis())?.let { if (ScaleState.flow.value == ScaleNow.Idle) ScaleState.set(ScaleNow.Held(it)) }
@@ -147,13 +158,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         session = next
     }
 
-    /** Null when signed in, otherwise what to tell the person. */
-    suspend fun signIn(address: String, user: String, password: String): String? {
+    /** Null when signed in, otherwise what to tell the person. A [device] login, when given, is used instead of the password. */
+    suspend fun signIn(address: String, user: String, password: String, device: String = ""): String? {
         val where = normalAddress(address, BuildConfig.DEBUG) ?: return "That isn't an https address"
         val name = user.trim()
+        val token = if (device.isBlank()) null else deviceLoginOf(device) ?: return "That isn't a device login"
         return try {
-            val cookie = withContext(Dispatchers.IO) { askForSession(where, name, password) }
-            keep(Session(where, name, cookie, System.currentTimeMillis()))
+            if (token != null) {
+                withContext(Dispatchers.IO) { checkDeviceLogin(where, token) }
+                keep(Session(where, name, "", System.currentTimeMillis(), token))
+            } else {
+                val cookie = withContext(Dispatchers.IO) { askForSession(where, name, password) }
+                keep(Session(where, name, cookie, System.currentTimeMillis()))
+            }
             UploadJob.start(getApplication())
             uploadNow()
             null
@@ -169,15 +186,24 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         store.forgetCookie()
         session = null
         pages.clear()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { disk.clear() } }
     }
 
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> cached(path: String): T? = pages[path] as T?
 
+    /** The last answer to [path] kept on disk, from before the app was stopped; null when there's none. */
+    suspend fun <T : Any> kept(path: String, serializer: KSerializer<T>): T? = withContext(Dispatchers.IO) {
+        disk.read(path)?.let { runCatching { docJson.decodeFromString(serializer, it) }.getOrNull() }
+    }?.also { pages.putIfAbsent(path, it) }
+
     suspend fun <T : Any> fetch(path: String, serializer: KSerializer<T>): T {
         val asking = hub ?: throw SignedOut()
         try {
-            val doc = withContext(Dispatchers.IO) { docJson.decodeFromString(serializer, asking.get(path)) }
+            val doc = withContext(Dispatchers.IO) {
+                val answer = asking.get(path)
+                docJson.decodeFromString(serializer, answer).also { runCatching { disk.write(path, answer) } }
+            }
             pages[path] = doc
             return doc
         } catch (e: SignedOut) {
@@ -186,8 +212,52 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** HyperOS's Autostart is off: the watch's service and the notification listener won't start. */
+    var autostartOff by mutableStateOf(false)
+        private set
+
+    /** Android saves battery on xrnfit (HyperOS's battery saver isn't on "No restrictions"): the watch's service gets stopped. */
+    var batteryRestricted by mutableStateOf(false)
+        private set
+
+    /** New builds from the hub (data/Updates.kt). */
+    val updates = AppUpdater.of(app)
+
+    /** Updated since the app was last opened (HyperOS turns Autostart off on every install), until taken. */
+    private var updated = updates.openedNow()
+
+    /** Whether the app was updated since it was last opened; true once. */
+    fun takeUpdated(): Boolean = updated.also { updated = false }
+
+    /** The app came to the front: a look for a new build, if the last was a while ago. */
+    fun lookForUpdate() {
+        updates.resumed()
+        if (session == null) return
+        viewModelScope.launch { runCatching { updates.checkIfDue() } }
+    }
+
+    /** Me → Update: installs a ready build (once Android lets xrnfit install apps), or looks for one. */
+    fun tapUpdate() {
+        val state = updates.state.value
+        if (state is com.xern.xrnfit.data.UpdateState.Checking || state is com.xern.xrnfit.data.UpdateState.Downloading ||
+            state == com.xern.xrnfit.data.UpdateState.Installing
+        ) return
+        viewModelScope.launch {
+            when {
+                updates.hasReady && !updates.canInstall() -> {
+                    updates.askedForPermission()
+                    runCatching { getApplication<Application>().startActivity(updates.installPermission()) }
+                }
+                updates.hasReady -> runCatching { updates.install() }
+                else -> runCatching { updates.check() }
+            }
+        }
+    }
+
     suspend fun refreshPermissions() {
         granted = if (health.available) runCatching { health.granted() }.getOrDefault(emptySet()) else emptySet()
+        autostartOff = OemAutostart.enabled(getApplication()) == false
+        batteryRestricted = BatterySaver.restricts(getApplication()) == true
     }
 
     /** Opening the app is a good time to upload: Health Connect always lets an app on screen read. */
@@ -200,7 +270,30 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             lastUpload = uploader.lastDone
             uploading = false
             uploads += 1
-            if (outcome == Outcome.NotSignedIn) signOut()
+            if (outcome == Outcome.NotSignedIn || outcome == Outcome.LoginRefused) signOut()
+        }
+    }
+
+    /**
+     * Deletes a weighing (a guest's, say): from Health Connect when xrnfit wrote it there, and from
+     * the hub through the upload, which keeps trying until the hub has. If it was the last one, the
+     * one before becomes the weight the scale's guest check and the watch compare with.
+     */
+    fun deleteWeighing(w: com.xern.xrnfit.data.Weighing, all: List<com.xern.xrnfit.data.Weighing>) {
+        val d = deletionOf(w) ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                DeleteQueue(app).add(d)
+                if (d.inHealthConnect && health.available) runCatching { health.deleteWeight(d.id) }
+                val prefs = ScalePrefs(app)
+                if (d.inHealthConnect && d.id == "scale-${prefs.lastWeighedAt}") {
+                    val before = lastKept(w, all)
+                    prefs.lastKg = before?.kg
+                    prefs.lastWeighedAt = before?.at?.let { com.xern.xrnfit.data.epochOf(it) } ?: 0L
+                }
+            }
+            if (uploading) UploadJob.now(app) else uploadNow()
         }
     }
 
@@ -218,17 +311,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         scaleAddress = null
     }
 
-    val gadgetbridgeInstalled: Boolean
-        get() = runCatching { getApplication<Application>().packageManager.getPackageInfo(GADGETBRIDGE, 0) }.isSuccess
-
-    /** Fetch the watch's data now: xrnfit's own link once it's set up, else Gadgetbridge's Intent API. */
-    fun syncWatch() {
-        val app = getApplication<Application>()
-        if (WatchPrefs(app).ready) {
-            WatchService.sync(app)
-            return
-        }
-        val ask = Intent("nodomain.freeyourgadget.gadgetbridge.command.ACTIVITY_SYNC").setPackage(GADGETBRIDGE)
-        app.sendBroadcast(ask)
-    }
+    /** Fetch the watch's data now, once it's set up. */
+    fun syncWatch() = WatchService.sync(getApplication())
 }

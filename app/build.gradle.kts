@@ -17,17 +17,23 @@ fun filled(name: String): String = (findProperty(name) ?: machine.getProperty(na
 
 android {
     namespace = "com.xern.xrnfit"
-    // Health Connect's client 1.1 is built against 36.
-    compileSdk = 36
+    // Compose 1.13 and core-ktx 1.19 ask for 37.1 or later.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.xern.xrnfit"
         // Android 14 is where Health Connect is part of the system and companion-device presence
         // can wake an app; the phone this is for runs 15.
         minSdk = 34
-        targetSdk = 35
-        versionCode = 23
-        versionName = "0.8.1"
+        // Not 37 yet: an app targeting 37 may change the volume and ringer from the background
+        // only from a foreground service started while it was on screen, and the watch's service
+        // usually starts at boot, after an update or from the hourly job, so the watch's volume
+        // buttons and a call's Mute would do nothing on Android 17.
+        targetSdk = 36
+        versionCode = 35
+        versionName = "1.6.0"
         buildConfigField("String", "DEFAULT_ADDRESS", "\"${filled("hub.address")}\"")
         buildConfigField("String", "DEFAULT_USER", "\"${filled("hub.user")}\"")
     }

@@ -7,6 +7,7 @@ import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.records.Record
 import com.xern.xrnfit.data.Hub
 import com.xern.xrnfit.data.HubProblem
+import com.xern.xrnfit.data.NotReached
 import com.xern.xrnfit.data.Session
 import com.xern.xrnfit.data.SessionStore
 import com.xern.xrnfit.data.SignedOut
@@ -24,6 +25,8 @@ import com.xern.xrnfit.watch.StressQueue
 import com.xern.xrnfit.health.idsOf
 import com.xern.xrnfit.health.sourceOf
 import com.xern.xrnfit.health.upOf
+import com.xern.xrnfit.scale.DeleteQueue
+import com.xern.xrnfit.scale.Deletion
 import com.xern.xrnfit.scale.ScaleQueue
 import java.time.Instant
 import kotlinx.coroutines.sync.Mutex
@@ -39,11 +42,14 @@ private const val EXPIRED_LOOK_DAYS = 31L // a changes token lasts 30 days
 sealed interface Outcome {
     data class Done(val sent: Sent) : Outcome
     data object NotSignedIn : Outcome
+    /** The hub refused the sign-in just now (401): it's forgotten, and nothing is sent until the next. */
+    data object LoginRefused : Outcome
     data object NoHealthConnect : Outcome
     data object NoPermission : Outcome
     /** Health Connect won't be read with the app closed; it uploads when opened. */
     data object NeedsOpening : Outcome
-    data class Failed(val why: String) : Outcome
+    /** [retry]: whether trying again soon could help; a device login that doesn't reach the hub won't. */
+    data class Failed(val why: String, val retry: Boolean = true) : Outcome
 }
 
 /**
@@ -60,15 +66,17 @@ class Uploader(private val context: Context) {
     private suspend fun runLocked(): Outcome {
         val store = SessionStore(context)
         val session = store.load() ?: return note(Outcome.NotSignedIn)
-        val hub = Hub(session.address, session.cookie)
+        val hub = Hub(session.address, session.cookie, session.token)
         val sender = Sender({ hub.post("api/health", it) })
         val outcome = try {
-            var sent = sendWeighings(sender) + sendStress(sender)
+            var sent = sendDeletions(sender) + sendWeighings(sender) + sendStress(sender)
             sent += sendHealthConnect(sender) ?: return note(blockedReason())
             Outcome.Done(sent)
         } catch (_: SignedOut) {
             store.forgetCookie()
-            Outcome.NotSignedIn
+            Outcome.LoginRefused
+        } catch (e: NotReached) {
+            Outcome.Failed(e.message ?: "", retry = false)
         } catch (e: SecurityException) {
             Log.i(TAG, "Health Connect said no: ${e.message}")
             Outcome.NeedsOpening
@@ -85,6 +93,14 @@ class Uploader(private val context: Context) {
     private suspend fun blockedReason(): Outcome = when {
         !health.available -> Outcome.NoHealthConnect
         else -> Outcome.NoPermission
+    }
+
+    /** Weighings deleted on the phone (a guest's, say): Health Connect doesn't tell the hub, so they go from here. */
+    private fun sendDeletions(sender: Sender): Sent {
+        val queue = DeleteQueue(context)
+        val waiting = queue.all()
+        if (waiting.isEmpty()) return Sent()
+        return sendDeletions(sender, waiting) { queue.remove(it) }
     }
 
     /** The scale's weighings go straight to the hub with their impedance, which Health Connect can't hold. */
@@ -105,7 +121,7 @@ class Uploader(private val context: Context) {
         val waiting = queue.all()
         if (waiting.isEmpty()) return Sent()
         val sent = sender.send(WATCH_SOURCE, waiting)
-        queue.remove(waiting.map { it.id }.toSet())
+        queue.removeSent(waiting)
         tally(waiting)
         return sent
     }
@@ -119,14 +135,36 @@ class Uploader(private val context: Context) {
         return if (token == null) firstLook(sender, readable, FIRST_LOOK_DAYS) else since(sender, readable, token)
     }
 
-    /** The token is taken first, so nothing written while reading is missed; it's saved only after. */
+    /**
+     * The token is taken first, so nothing written while reading is missed; it's saved only after.
+     * A read the job is stopped in carries on where each kind got to ([FullRead]).
+     */
     private suspend fun firstLook(sender: Sender, readable: Set<String>, days: Long): Sent {
-        val token = health.changesToken()
         var sent = Sent()
-        health.readAll(Instant.now().minusSeconds(days * 86_400), readable) { page -> sent += sendRecords(sender, page) }
-        prefs.edit().putString(TOKEN, token).putString(TOKEN_FOR, readable.sorted().joinToString()).commit()
+        val what = readable.sorted().joinToString()
+        val token = fullRead.run(
+            what,
+            HealthData.KINDS.keys.toList(),
+            System.currentTimeMillis() - days * 86_400_000,
+            begin = { health.changesToken() },
+            read = { kind, from, each -> health.readAll(kind, Instant.ofEpochMilli(from), readable, each) },
+            send = { page -> sent += sendRecords(sender, page) },
+        )
+        prefs.edit().putString(TOKEN, token).putString(TOKEN_FOR, what).commit()
         return sent
     }
+
+    private val fullRead = FullRead<Record>(
+        object : Kept {
+            override fun get(key: String): String? = prefs.getString(key, null)
+            override fun put(values: Map<String, String?>) {
+                val edit = prefs.edit()
+                values.forEach { (k, v) -> if (v == null) edit.remove(k) else edit.putString(k, v) }
+                edit.commit()
+            }
+        },
+        HealthData::timeOf,
+    )
 
     private suspend fun since(sender: Sender, readable: Set<String>, start: String): Sent {
         // A newly allowed kind has history the token never saw: read everything again.
@@ -206,8 +244,9 @@ class Uploader(private val context: Context) {
     val lastDone: Long get() = prefs.getLong(LAST_DONE, 0)
     val lastOutcome: String? get() = prefs.getString(LAST_OUTCOME, null)
 
-    /** Forgets where it was, so the next upload sends everything Health Connect has again. */
+    /** Forgets where it was, so the next upload sends everything Health Connect has again, from day one. */
     fun startOver() {
+        fullRead.forget(HealthData.KINDS.keys.toList())
         prefs.edit().remove(TOKEN).remove(TOKEN_FOR).apply()
     }
 
@@ -221,6 +260,16 @@ class Uploader(private val context: Context) {
         private const val LAST_OUTCOME = "lastOutcome"
         private const val TALLY_DAY = "tallyDay"
         private const val TALLY = "tally"
+
+        /** Each source's deletions in one go; [done] is told each source's as the hub takes them. */
+        fun sendDeletions(sender: Sender, waiting: List<Deletion>, done: (List<Deletion>) -> Unit): Sent {
+            var sent = Sent()
+            for ((source, ds) in waiting.groupBy { it.source }) {
+                sent += sender.send(source, emptyList(), ds.map { it.id })
+                done(ds)
+            }
+            return sent
+        }
 
         fun kindOf(u: Up): String = when (u) {
             is StepsUp -> "steps"
@@ -241,6 +290,7 @@ class Uploader(private val context: Context) {
                 if (s.upserted + s.deleted == 0) UP_TO_DATE else "Sent ${s.upserted} records" + (if (s.deleted > 0) ", removed ${s.deleted}" else "")
             } + outcome.sent.skipped.takeIf { it > 0 }?.let { ", skipped $it the hub can't take" }.orEmpty()
             Outcome.NotSignedIn -> "Signed out"
+            Outcome.LoginRefused -> "Sign in again"
             Outcome.NoHealthConnect -> "Health Connect isn't on this phone"
             Outcome.NoPermission -> "Health Connect access isn't allowed yet"
             Outcome.NeedsOpening -> "Waiting for xrnfit to be opened"

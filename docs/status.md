@@ -1,5 +1,251 @@
 # xrnfit: status
 
+## 1.6.0 (build 35), 2026-12-09: master tier, going to a date, tier summaries (not released)
+
+- **Master step tier** from three times the steps goal (`MASTER_TIMES`), the ladder's next
+  half-goal rung after diamond's 2.5×: glossy black with a sheen, a light rim, and small four-point
+  white sparks (`ui/Master.kt`), drawn still. On the hero ring, the week's rings, every steps bar,
+  the day's half hours and the timeline; ticked like gold; its own line on the steps bars.
+  `StepTierTest`.
+- **Going to a date:** the title of every period chart opens a date picker; the page goes to the
+  day, week, month, year or window that holds the date, with that day (a year: its month; weight:
+  the nearest weighing) picked. `JumpTest`.
+- **Tier summary** in place of "days on goal": the period's medal from its average day and what
+  that day still needs for the next tier, each tier's days as a row of medals, the period before's
+  in grey; a picked day and the Day tab show their medal and "1,840 to Gold"; the Health week
+  card's corner shows its tiers as small medals. `TierTallyTest`.
+- **Fixes from the round 5 and 7 review:** alarms go out as edits, deletions, then new alarms, so
+  a full watch has room for a new one added with a deletion (`WatchSettingsTest`); "Added" is
+  logged only when the watch answers, and the changes wait for the next connection unless every
+  new alarm was answered; an update is counted as announced only once its notification could go
+  out; a day with only a nap no longer gives regularity a 14:00 bedtime (`HistoryTest`).
+
+## 1.5.0 (build 34), 2026-12-09: the watch's measuring, its alarms, and sleep regularity (not released)
+
+- **Blood oxygen and stress measuring** on the Watch page (Monitoring): Blood oxygen Off, Sleep or
+  All day as the watch offers them (a watch with Mi Fitness's plain switch gets one switch for all
+  day), Stress all day on or off. Read on every connect (8/8, 8/14) and sent when picked (8/9,
+  8/15), the rest of each setting as the watch reported it; the log says "SpO₂ all day · Set".
+- **Alarms** on the Watch page: the watch's alarms with time, days and a switch; a tap edits time
+  and days or deletes; Add alarm while it has room. Read on every connect (17/0); changes wait in
+  xrnfit until the next connect and go as edits (17/2), new alarms (17/1) and deletions (17/4)
+  (deletions before new alarms since round 8), then the list is read back. Only alarms taken off on the phone are deleted,
+  an alarm deleted on the wrist isn't made again, and a new one already on the watch isn't made
+  twice. The log says "Alarm 06:30 · Added".
+- **Sleep regularity** on the Night tab: the spread of bedtimes and wake times over the last 7 and
+  30 nights, "± 40m". `RegularityTest`.
+
+Every byte xrnfit now sends for these, and the watch's answers, are pinned in `WatchSettingsTest`
+against messages protoc built from Gadgetbridge's own xiaomi.proto. Not tried on the watch: whether
+the Redmi Watch 5 Active answers 8/8, 8/14 and 17/0 at all (Gadgetbridge asks every Xiaomi watch),
+which SpO2 screen it has (the mode choice or the plain switch), whether all-day SpO2 and stress
+readings then fill the day on the hub, whether edits answer, and whether an alarm buzzes.
+
+## 1.4.0 (build 33), 2026-12-04: the first picks from the owner's list (not released)
+
+- **Heart-rate alerts:** the Watch page's Heart rate card has High alert (Off, 100–150 bpm) and Low
+  alert (Off, 40, 45, 50 bpm). They were read and sent back unchanged before; now a pick goes out
+  with the rest of the heart-rate setting, as Gadgetbridge's setHeartRateConfig builds it (fields 3,
+  4 and 8), and the log says "High alert 120 bpm · Set". `WatchProtocolTest`, `HeartAlertsTest`.
+- **Battery saver row** on Devices, beside Autostart, while `isIgnoringBatteryOptimizations` is
+  false; Allow opens HyperOS's battery saver page for xrnfit. `BatterySaverTest`.
+- **Current streak** beside the steps ring: days in a row on goal up to the day shown, today
+  counting once it's on goal. `StreakTest`.
+
+Not tried on the phone: whether the watch buzzes at the thresholds; whether HyperOS's battery saver
+page opens from xrnfit, and whether the row ever shows (Android puts a companion app with
+REQUEST_COMPANION_RUN_IN_BACKGROUND, as xrnfit is for the scale, on the battery allowlist itself).
+
+## 1.3.5 (build 32), 2026-12-04: round 4, the library update (not released)
+
+- **Libraries:** Compose BOM 2026.12.00 (Compose 1.13), core-ktx 1.19.1, lifecycle 2.11.1,
+  activity-compose 1.13.0, coroutines 1.11.0, serialization 1.13.0, Kotlin 2.5.0, AGP 9.5.3,
+  Gradle 9.9.3; BouncyCastle 1.87 (tests only). Health Connect's client stays at 1.1.0, its newest
+  stable. compileSdk 37.2.
+- **targetSdk 36, not 37.** Targeting 37 would make Android 17 ignore volume and ringer changes from
+  a foreground service started in the background (boot, an update, the hourly job), so the watch's
+  volume buttons and a call's Mute would do nothing. Everything 36 changes was checked: edge to edge,
+  predictive back (BackHandler only), the portrait lock (ignored only on tablets), the scale's
+  presence callback (onDeviceAppeared still comes on 16 and 17), foreground-service and alarm rules
+  (unchanged past 35).
+- **"Open on phone"** asks for `MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS` on Android 16 and later,
+  the mode for companion apps answering their device; 14 and 15 keep `ALLOWED`.
+
+Not tried on the phone: every screen after the Compose update (the previews draw as before), and
+on Android 16 "Open on phone" from the watch.
+
+## 1.3.4 (build 31), 2026-12-03: round 3 of the 2026-12-02 review (not released)
+
+- **The watch service killed with Autostart off** came back only when the app was opened. The hourly
+  upload job now starts it when the watch is set up and the service isn't running in the job's
+  process. Android 15 allows that from the background because xrnfit has a companion-device
+  association (the scale) and REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND
+  (`REASON_COMPANION_DEVICE_MANAGER` in ActiveServices; the association, not the scale nearby). A
+  start that didn't hold, the service gone again at the next job, counts as a failed try: the next
+  waits an hour, then two, then four, and after four the job leaves it until the app is opened
+  (`Revival`, `WatchRevive`, `ReviveTest`). Each try is in the Watch page's history ("Link started
+  again" or "Link start refused", "n of 4"). The round-2 alarm can't do this: its receiver lives in
+  the service, so it dies with it.
+
+Not tried on the phone: whether HyperOS runs the job at all for a killed app with Autostart off, and
+whether it then lets the service start.
+
+## 1.3.3 (build 30), 2026-12-03: round 2 of the 2026-12-02 review (not released)
+
+- **The hourly round at night:** it waited on a coroutine's delay, which doesn't count deep sleep, so
+  at night it came every 1.5 to 2.3 hours and the Health tab's dot turned amber. An inexact alarm
+  that may ring while idle (no exact-alarm permission) now brings it; it's set so that even
+  delivered as late as Android allows (75% of its lead) it rings by the hour, and set again for the
+  rest when it comes early. The round keeps the phone awake until it's done (`hourAlarmIn`,
+  `HourlyTest`).
+- **Sync now or an unlock while the watch was away** no longer makes the connect fetch twice: a
+  nudge from before a round is that round's (`fetchRounds`, `FetchRoundsTest`).
+- **An upload asked for while one runs** no longer stops it (JobScheduler stops a running job when
+  its id is scheduled again); the running one goes once more when it's done (`NowTurns`,
+  `UploadTurnsTest`).
+- **Two sleeps that start in the same hour** (a nap split by a short wake) are two records: a sleep's
+  id is its bed minute (`xw-sleep-m<minute>`). A night the watch sends again, longer, has the same
+  bedtime to the second, so it still replaces the first copy. Sleeps that began before the first run
+  of this version keep their bed-hour id (`sleepIdsByMinuteFrom`, kept apart from the watch's
+  settings so Forget watch doesn't move it), so nothing already written gets a second copy
+  (`WatchRecords.sleepId`, `SleepIdsTest`).
+- **Only apps I pick** (Watch page → Notifications, off at first): on, a new app stays off the watch
+  until switched on, and is listed once it tries; turning it either way keeps every listed app's
+  switch as it showed (`AppSwitches`, `PickedAppsTest`, `NoteAppsTest`).
+
+Not tried on the phone: all of it. The alarm needs a night: the dot should stay green and the log's
+"Synced" lines come about an hour apart.
+
+## 1.3.2 (build 29), 2026-12-02: fixes from the 2026-12-02 review (on the phone through the hub, 2026-12-02)
+
+- **Muted apps stay listed:** the Watch page lists the 12 apps that notified the watch last, then
+  every app switched off, so a muted app can always be switched back on (`noteApps`, `NoteAppsTest`).
+  Before, a muted app dropped off the page once 12 others had notified.
+- **Stress:** an hour queued again, fuller, while the upload was sending it is no longer taken off
+  unsent (`StressQueue.removeSent`, `StressQueueTest`).
+- **Reconnecting:** the wait goes back to 2 s only after a link that held a minute; a watch that drops
+  the link at once is tried after 2, 4, 8 s… up to 15 minutes, and xrnfit's own ACL_CONNECTED no
+  longer resets it (`Backoff.linkEnded`, `BackoffTest`).
+- **Retried watch files** are written oldest first, so a night's newer, longer copy is the one kept
+  (`WatchWriterTest`).
+- **Daylight saving:** the day's half hours and hours, the sleep shading and the "now" line go by the
+  clock (`clockSlot`, `clockShare`, `DaylightSavingTest`); on the change days readings sat an hour off
+  and in April the last hour fell off.
+- **Notifications on the watch:** their numbers are kept behind one lock (`OnWatch`, `OnWatchTest`).
+
+Not tried on the phone: all of it; muting an app and seeing it stay listed is the quickest check.
+
+Tested: `./gradlew :app:testDebugUnitTest` (387 tests).
+
+## 1.3.1 (build 28), 2026-12-02: advanced sleep monitoring (on the phone through the hub, 2026-12-02)
+
+- **Advanced sleep on the Watch page:** the watch never sent REM (56 sleep files, 16 Nov to 1 Dec:
+  stages 0, 1 and 2 only; the parser maps 3 to REM). Its heart-rate setting's advanced monitoring
+  (field 5) was off as Mi Fitness left it, and xrnfit only passed it back. The switch sets it with
+  the rest of the setting unchanged (`wantedHeartRate`, `WatchProtocolTest`). Whether REM then
+  appears is for the next nights to show; it costs the watch some battery.
+- The first build to reach the phone through the hub (1.3.0 went on by cable).
+
+Tested: `./gradlew :app:testDebugUnitTest` (366 tests).
+
+## 1.3.0 (build 27), 2026-12-02: updates over the hub, music on the watch (installed 2026-12-02 by cable)
+
+The owner asked (2026-12-02) for updates without the cable and for the watch's music controls.
+- **Updates without the cable:** the hub keeps xrnfit's releases (`GET api/xrnfit/update`, xrnhub
+  branch `feat/xrnfit-update`), `scripts/release.py` publishes them, and the app checks hourly and
+  on opening, downloads (resuming), checks size, SHA-256, package, build and signer, notifies once
+  ("Update ready") and installs on a tap in Me → Update. The first opening after an update lands on
+  Devices while Autostart is off (`AppModel.takeUpdated`). `UpdatesTest`, `scripts/test_release.py`.
+- **Music on the watch:** the watch's music screen shows the phone's player (state, title, artist,
+  position, duration, volume), pushed on changes (300 ms to settle, only real changes), and its
+  buttons go to the player; volume moves one step towards what the watch asks. Ported from
+  Gadgetbridge's `XiaomiMusicService` (`watch/Music.kt`, `WatchMusicTest`).
+- **Frames reach the watch in order:** a frame took its sequence number under one lock and was
+  written after it, so senders on different threads could put 6 on the wire before 5 (29 of 1,000
+  in a test). One lock now covers numbering and writing (`WatchLinkTest`).
+- **Diamond tier and the stages on the sleep clock** (asked for with 1.2.0, see below): their
+  commits reached the 1.2.0 branch after PR #15 had merged, so `main` first gets them here. The
+  phone has had them since 1.2.0 was installed from that branch.
+
+Not tried on the phone yet: an update through the hub (needs 1.3.0 by cable first, then a newer
+build published), the music screen with a real player, the watch's volume buttons.
+
+Tested: `./gradlew :app:testDebugUnitTest` (365 tests; 333 at 1.2.0), `python3 -m unittest scripts/test_release.py` (13).
+
+## 1.2.0 (build 26), 2026-12-02: naps (installed from its branch)
+
+The owner asked (2026-12-01) for naps to count with the night, the night in focus with a touch to
+see the nap, and the total when nothing is touched; and for steps to be the higher of the watch's
+and the phone's.
+- **Sleep, Night tab:** a day at a time. The clock draws the night and every nap, the middle reads
+  their total, and chips under it name each ("Night", "Nap"). A tap on a chip or an arc shows that
+  sleep alone (its time, stages, times, heart rate and blood oxygen); another tap goes back. The
+  goal compares the day's total; the usual bedtime counts nights only.
+- **Sleep clock:** each sleep's arc is drawn in its stages' colours (deep, light, REM, awake); a
+  nap the watch sends without stages stays purple. (Merged with 1.3.0.)
+- **Health tab:** the sleep card reads the day's total with the night's times, and the timeline
+  shades naps too.
+- **Diamond tier:** from two and a half times the steps goal (`DIAMOND_TIMES`), icy cyan, ticked
+  like gold, with its own line on the steps bars. (Merged with 1.3.0.)
+- **Steps (hub, 2026-12-01):** the hub counts each quarter hour from whichever of the watch and the
+  phone's own step counter counted more, for steps, distance and active energy (xrnhub, branch
+  `fix/steps-higher`); that morning's rule, the watch first and the phone only where the watch had
+  nothing, lasted half a day. A day's sleep in `/days` keeps the night's bedtime and waking when it
+  has a nap (same branch). xrnfit draws the hub's figures, so neither needs the app.
+- **History importer:** signs in from the login keyring's copy in RAM by default.
+
+Not tried on the phone yet: tapping an arc on the clock, and a real day with a nap.
+
+Tested: `./gradlew :app:testDebugUnitTest` (333 tests). New: `HistoryTest` cases for a day's sleeps
+and the clock's hit test. Previews "Sleep night" (with a nap) and "Sleep nap".
+
+## 1.1.0 (build 25), 2026-11-27: fixes from the 2026-11-26 review, merged (PR #10), on the phone
+
+- **Watch files are written until Health Connect takes them.** Each fetched file goes on a "not
+  written yet" list (`watch-unwritten.txt`) as the archive keeps it, before the ack that deletes it
+  on the watch, and comes off only once every record it gives is in Health Connect and its stress
+  is queued. Every round retries the list once Health Connect would take every watch kind
+  (`WatchWriter`, `WatchWriterTest`). Before, a refused write or the app stopped between the ack
+  and the write lost those hours from Health Connect and the hub.
+- **A watch file's chunks go in their place by index**, so a chunk sent twice or late no longer
+  breaks the file's CRC (`Fetcher.Chunks`).
+- **Device login.** The sign-in page takes an `xrndev_…` device login instead of the password; it's
+  kept sealed and sent as `Authorization: Bearer`, never renewed. A 401 stops the uploads with one
+  silent "Sign in again"; later rounds don't schedule uploads at all. A 403 to a device login says
+  it doesn't reach the hub and isn't retried.
+- **"Send all again" resumes:** each kind's cursor is kept after every page (`FullRead`), so a
+  stopped job carries on instead of starting from day one.
+- **The phone's own step counter** goes as source `phone`, not Health Connect's changing package
+  names.
+- **Deleting a weighing:** a tap in "All weighings" offers Delete, which takes it out of Health
+  Connect (xrnfit's own) and off the hub (`POST /api/health` delete, through a queue file). Needs
+  the hub to name each weighing's `id` in `/api/v1/health/weight` (hub-server, 2026-11-27).
+- **Autostart:** Devices shows an Autostart row with Allow while HyperOS's switch reads off.
+- **Watch link:** call alerts start as soon as the phone permission is granted; Sync now reaches
+  for a watch that's away; an unpaired watch shows "Watch not paired" and waits; the watch's clock
+  is set again on the hourly round after a daylight-saving change (next 2027-04-04).
+- **Without the hub:** the pages show the hub's last answers, kept in the app's own files
+  (`PageCache`, at most 200, cleared on signing out); today's figures only from today's answer.
+- **Leftovers:** the Gadgetbridge sync fallback and its `<queries>` entry are gone;
+  `BatteryLog.add` compiles under Kotlin 2.5.
+
+Not tried on the phone yet: all of the above. In particular: Delete on a weighing, signing in with
+a device login, the Autostart row, a call after granting the phone permission, unpairing the watch.
+
+Tested: `./gradlew :app:testDebugUnitTest` (331 tests; 305 at 1.0.0). New: `WatchWriterTest`, `FullReadTest`,
+`SignInTest`, `WeighingDeleteTest`, `OemAutostartTest`, `WatchClockTest`, `PageCacheTest`, and new cases in
+`HubTest`, `RecordsTest`, `WatchLinkTest`, `UploadNoteTest`.
+
+## 1.0.0 (build 24), 2026-11-26: merged (PR #9)
+
+The version that says it has replaced Google Fit, Mi Fitness and Renpho and is used every day; no
+change from 0.8.1 but the number. 0.8.1 (build 23, PR #8) was the new tiles: the xrnfit tile in
+heart red with a smaller heart, xrnhub's in slate.
+
+Checked from the hub's data (2026-11-26 review): over 4 days the longest upload gap was 2.3 h, all
+11 nights since 2026-11-16 are there, and 6 of 11 weighings carry the scale's own body fat, so the
+0.7.0 profile frame works. That closes "a day and a night with the link in the background".
+
 ## 0.8.0 (build 22), 2026-11-20: merged (PR #5), on the phone since 2026-11-20
 
 The owner asked (2026-11-20) for the Health page's "Health / date · 2 min ago" lines to go, for
@@ -85,7 +331,8 @@ watch's distance, active energy, blood oxygen and stress, which the hub takes si
 
 ## Tested and working
 
-On the JVM, `./gradlew :app:testDebugUnitTest` (277 tests since 0.8.0; 252 at 0.7.0):
+On the JVM, `./gradlew :app:testDebugUnitTest` (331 tests at 1.1.0, 305 at 1.0.0, 277 at
+0.8.0, 252 at 0.7.0):
 - **Body fat** (`BodyTest`, `QnTest`, `WeighInTest`): the formula gives the scale's own figure for
   the capture's profile and renpho-escs20m's goldens from live scales; the rest of the panel
   matches its golden M43-1; the scale's figure is read from the final frame only with a profile
@@ -150,7 +397,7 @@ On the JVM, `./gradlew :app:testDebugUnitTest` (277 tests since 0.8.0; 252 at 0.
   - **The watch waits for each file's ack** before it sends the next; a "keep files on the watch"
     mode stalls after the first file (Gadgetbridge warns the same).
   - **The watch asks for music state every second** while its music screen is open; xrnfit
-    answers "nothing playing".
+    answers with the phone's player (since 1.3.0; "nothing playing" before).
 
 ## Not tested
 
@@ -164,12 +411,14 @@ On the JVM, `./gradlew :app:testDebugUnitTest` (277 tests since 0.8.0; 252 at 0.
 - **0.5.x screens with real data:** only the Weight page has been seen on the phone so far.
 
 - **Call alerts** on a real incoming call: the alert, Reject and Mute.
-- A day and a night with the link in the background: reconnecting after the watch was out of
-  reach, and starting after a reboot.
+- Starting after a reboot (a day and a night in the background is closed, above).
 - "Open on phone" from the watch.
 
 ## Still open
 
-- **Android 16:** `CompanionDeviceService.onDevicePresenceEvent`. The phone runs 15.
+- **Android 16:** the scale keeps `onDeviceAppeared`, which 16 and 17 still send beside
+  `onDevicePresenceEvent`. The phone runs 15.
+- **Android 17 (targetSdk 37):** needs the watch's volume and Mute to work from a service started
+  in the background, which Android 17 refuses for apps targeting it.
 - **Stored scale records (0x23):** not used; the one captured didn't decode plausibly.
 - The watch's weather (10/3) and other requests go unanswered; it doesn't seem to mind.

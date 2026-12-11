@@ -92,8 +92,14 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
 
     /** Files it lists but never sends. */
     var neverSends = emptySet<String>()
+
+    /** The order it sends a file's chunks in, by index from 1, repeats and all; null for 1, 2, 3… */
+    var chunkOrder: ((Int) -> List<Int>)? = null
     private val listed = java.util.concurrent.ConcurrentHashMap(files)
     var dataFramesSeen = 0
+
+    /** The sequence number of every DATA frame from the phone, in the order they arrived. */
+    val dataSeqs = CopyOnWriteArrayList<Int>()
     private var seq = 0
     private var keys: ByteArray? = null
     private val nonce = Random(21).nextBytes(16)
@@ -155,6 +161,7 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
             V2.SESSION -> if (answerSession) send(V2.frame(V2.SESSION, 0, byteArrayOf(2)))
             V2.DATA -> {
                 dataFramesSeen++
+                dataSeqs += p.seq
                 if (dropFirstData && dataFramesSeen == 1) return // lost: no ack, so the phone must resend
                 send(V2.ack(p.seq))
                 val body = if (p.opcode == V2.ENCRYPTED) WatchCrypto.ctr(phoneToWatch, p.body) else p.body
@@ -187,9 +194,9 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
                 if (id in neverSends) return
                 val file = files.getValue(id)
                 val parts = file.toList().chunked(100).map { it.toByteArray() }
-                parts.forEachIndexed { i, part ->
-                    val head = byteArrayOf((parts.size and 0xFF).toByte(), (parts.size ushr 8).toByte(), ((i + 1) and 0xFF).toByte(), ((i + 1) ushr 8).toByte())
-                    data(V2.CHANNEL_ACTIVITY, V2.ENCRYPTED, WatchCrypto.ctr(watchToPhone, head + part))
+                for (n in chunkOrder?.invoke(parts.size) ?: (1..parts.size).toList()) {
+                    val head = byteArrayOf((parts.size and 0xFF).toByte(), (parts.size ushr 8).toByte(), (n and 0xFF).toByte(), (n ushr 8).toByte())
+                    data(V2.CHANNEL_ACTIVITY, V2.ENCRYPTED, WatchCrypto.ctr(watchToPhone, head + parts[n - 1]))
                 }
             }
             c.type == 8 && c.subtype == 5 -> c.health!!.bytes(3)!!.joinToString("") { "%02X".format(it) }.let {
@@ -341,6 +348,27 @@ class WatchLinkTest {
         link.close()
     }
 
+    // A chunk sent again, or late, was added where it arrived: the file failed its CRC and was dropped after three rounds.
+    @Test fun a_chunk_sent_again_or_late_goes_in_its_place() = runBlocking {
+        val first = FileId(1_794_000_000, 28, 3, 0, 0, 0)
+        val second = FileId(1_794_003_600, 28, 3, 0, 0, 0)
+        val files = mapOf(first.hex() to withCrc(Random(5).nextBytes(296)), second.hex() to withCrc(Random(6).nextBytes(396)))
+        val watch = PretendWatch(secret, files).apply {
+            // 3 chunks: the second twice; 4 chunks: the last before the third.
+            chunkOrder = { n -> if (n == 3) listOf(1, 2, 2, 3) else listOf(1, 2, 4, 3) }
+            start()
+        }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val store = MemoryStore()
+        val round = withTimeout(10_000) { Fetcher(link, store, HashMap(), {}).fetchAll() }
+        assertTrue(!round.cutShort)
+        assertEquals(listOf(first, second), round.files.map { it.first })
+        assertArrayEquals(files[first.hex()], store.good[first.name])
+        assertArrayEquals(files[second.hex()], store.good[second.name])
+        link.close()
+    }
+
     @Test fun a_file_that_never_arrives_is_given_up_on_after_three_rounds() = runBlocking {
         val missing = FileId(1_794_000_000, 28, 3, 0, 0, 0)
         val watch = PretendWatch(secret, mapOf(missing.hex() to withCrc(ByteArray(40)))).apply {
@@ -356,6 +384,49 @@ class WatchLinkTest {
         assertEquals(listOf(missing), rounds.last().skipped)
         assertArrayEquals(ByteArray(0), store.bad[missing.name])
         until("acked") { watch.acked.contains(missing.hex()) }
+        link.close()
+    }
+
+    // The fetcher, the event handler, notifications and music pushes send from different threads. A frame
+    // took its sequence number under the window's lock but was written after it, so two senders could
+    // put 6 on the wire before 5.
+    @Test fun frames_from_several_senders_leave_in_sequence_order() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val before = watch.dataSeqs.size
+        val senders = (1..4).map { Thread { repeat(250) { i -> link.send(Commands.nothingPlaying(i % 101)) } } }
+        senders.forEach(Thread::start)
+        senders.forEach(Thread::join)
+        until("every frame arrived") { watch.dataSeqs.size >= before + 1000 }
+        val outOfOrder = watch.dataSeqs.zipWithNext().count { (a, b) -> b != (a + 1) and 0xFF }
+        assertEquals(0, outOfOrder)
+        link.close()
+    }
+
+    @Test fun music_pushed_during_a_fetch_leaves_the_files_alone() = runBlocking {
+        val first = FileId(1_794_000_000, 28, 3, 0, 0, 0)
+        val second = FileId(1_794_003_600, 28, 3, 0, 0, 0)
+        val files = mapOf(first.hex() to withCrc(Random(9).nextBytes(900)), second.hex() to withCrc(Random(10).nextBytes(700)))
+        val watch = PretendWatch(secret, files).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val pushing = Thread {
+            var volume = 0
+            while (!Thread.currentThread().isInterrupted) {
+                link.send(Commands.nothingPlaying(volume++ % 101))
+                try { Thread.sleep(2) } catch (e: InterruptedException) { break }
+            }
+        }.apply { start() }
+        val store = MemoryStore()
+        val round = withTimeout(10_000) { Fetcher(link, store, HashMap(), {}).fetchAll() }
+        pushing.interrupt()
+        pushing.join()
+        assertTrue(!round.cutShort)
+        assertEquals(listOf(first, second), round.files.map { it.first })
+        assertArrayEquals(files[first.hex()], store.good[first.name])
+        until("both acked") { watch.acked.toSet() == setOf(first.hex(), second.hex()) }
+        assertTrue(watch.received.count { it.type == 18 } > 0)
         link.close()
     }
 

@@ -8,12 +8,13 @@ on the phone (Health Connect) and on the owner's xrnhub.
 ## Terms
 
 - **Hub**: the owner's xrnhub on the home server. It stores health records and serves them in the personal API.
-- **Source**: who wrote a record: `xrnfit-watch` (the watch; `gadgetbridge` before 2026-11-16), `xrnfit-scale`, or an import.
+- **Source**: who wrote a record: `xrnfit-watch` (the watch; `gadgetbridge` before 2026-11-16), `xrnfit-scale`, `phone` (the phone's own step counter), or an import.
 - **Weighing**: one stable reading from the scale: weight in kg and, when the scale measured it, impedance in ohms.
 
 ## Day one (must have)
 
-1. Steps, heart rate, resting heart rate and sleep with stages, from Gadgetbridge via Health Connect, uploaded to the hub.
+1. Steps, heart rate, resting heart rate and sleep with stages, from the watch via Health Connect
+   (Gadgetbridge's until 2026-11-16, xrnfit's own link since), uploaded to the hub.
 2. The scale's weighings, read directly, saved to Health Connect and the hub, without opening the app.
 3. Today and History screens reading the hub.
 4. Nothing in Android's cloud backup. No location permission, no analytics, no server but the hub.
@@ -22,7 +23,6 @@ on the phone (Health Connect) and on the owner's xrnhub.
 
 - History importer: done as `tools/import_history.py`, for the Google Takeout Fit export and
   Renpho's CSV. The Mi Fitness export was skipped by choice.
-- A health line on xrnhub's Today page.
 
 ## Out of scope
 
@@ -53,13 +53,20 @@ owner's phone on 2026-11-15. Every screen has a preview with made-up data (`ui/P
   day; weight and body fat are the latest as of the end of it. Heart rate shows the latest beat
   today, the day's average on a day that's over; SpO₂ the same.
 - **Steps ring:** the day's steps against the goal, lapping past it, in the day's tier colour, with
-  the count and "/ goal" inside, and a tick on a gold day only. Opens Steps.
+  the count and "/ goal" inside, what the day still needs for the next tier under them ("1,840 to
+  Gold"; a master day its multiple of the goal, "3.2× goal"), and a tick on a gold, diamond or
+  master day only. Opens Steps. Beside it,
+  bottom right, the streak: days in a row on the goal up to the chosen day ("12" over "day streak",
+  hidden at 0). Today counts once it reaches the goal; until then the run to yesterday stands. A day
+  missing or without steps breaks it. Counted over the last 400 days (the hub's most per answer),
+  so a longer run shows "400+".
 - **The week:** the chosen day's week, Monday to Sunday, "This week", "Last week" or "9 – 15 Nov",
-  a ring a day in its tier colour (ticked on gold days), days still to come faint; the chosen day
+  a ring a day in its tier colour (ticked on gold, diamond and master days), days still to come faint; the chosen day
   is highlighted and a tap on a ring picks that day. The arrows and a swipe go a week back or on.
-  "5/7" days on goal. No change against last week.
-- **Cards**, two a row, each opening its own page: heart rate, sleep (the night that ended on the
-  day), distance and active energy (the 7 days to the day as bars), blood oxygen and stress, weight
+  In the corner, each tier the week reached as a small medal and its days (the days on goal, split
+  by tier). No change against last week.
+- **Cards**, two a row, each opening its own page: heart rate, sleep (every sleep that ended on the
+  day, the night and any nap: their total, with the night's times), distance and active energy (the 7 days to the day as bars), blood oxygen and stress, weight
   (the latest, its change, when it was weighed: "Today 07:30", "Tue", "3 Nov"; the last 30 days a
   point a day, with the goal as a faint line when it's in range; "Weigh in" when the scale is
   paired) and body fat (the scale's, its band, BMI, on the bands). Beside each figure: the last 7
@@ -73,13 +80,40 @@ owner's phone on 2026-11-15. Every screen has a preview with made-up data (`ui/P
 ### Step tiers
 
 `stepTier(steps, goal)`: short of the goal is blue (the steps colour), from the goal bronze, from
-one and a half times it silver, from twice it gold. The same colours on the steps ring, the week's
-rings, the steps bars on every tab of the Steps page (a month's or year's bar by its average day),
-the half hours of the Day tab and of the day's timeline (by the steps so far, `runningTiers`).
-Bronze, silver and gold have a shade each for the dark and the light theme. Only a gold day gets a
-tick (`ticked`): on the rings, in the ring's centre and over the bars. The steps bar charts draw the
-goal (1×) line in bronze, and the silver (1.5×) and gold (2×) lines in their colours, the last two
-only when a bar reaches that high; the axis isn't stretched to show them.
+one and a half times it silver, from twice it gold, from two and a half times it diamond (icy cyan,
+`DIAMOND_TIMES`, since 1.2.0), from three times it master (`MASTER_TIMES`, round 8: the ladder's
+next half-goal rung; glossy black with a sheen, a light rim that keeps it apart from a dark card,
+and small four-point white sparks, drawn still like the others: `ui/Master.kt`). Figures and ticks
+in master's colour use `tierInk`: white on dark, black on light. The same colours on the steps ring, the week's rings, the steps bars
+on every tab of the Steps page (a month's or year's bar by its average day), the half hours of the
+Day tab and of the day's timeline (by the steps so far, `runningTiers`). Each tier has a shade for
+the dark and the light theme. Only a gold, diamond or master day gets a tick (`ticked`): on the rings, in
+the ring's centre and over the bars. The steps bar charts draw the goal (1×) line in bronze, and the
+silver (1.5×), gold (2×), diamond (2.5×) and master (3×, ending in a spark on dark) lines in their
+colours, those only when a bar reaches that high; the axis isn't stretched to show them.
+
+**Tier summary** (`TierCard`, round 8; replaces "days on goal"): on the Steps Week, Month, Year
+and All tabs, the period's own medal, from its average day over the days with a figure
+(`tierTally`: the total against the goal times those days), with what that average day still needs
+for the next tier; the period before's medal and name in grey (not on All); then a medal per tier,
+master to none, with the period's days in it and the period before's under them in grey. No
+percentages. A picked day (or a year's month, by its average day) shows its medal and the way to
+the next tier ("1,840 to Gold") beside its figure; the Day tab the same under the count
+(`TierLine`).
+
+### Going to a date
+
+Every period chart's title (the Day, Week, Month and Year tabs of steps, distance, energy, heart
+rate, SpO₂ and stress; Sleep's Week, Month and Year; Weight's and body fat's windows) opens a date
+picker, any day up to today, as xrncal's jump to a date does. The page goes to the day, week, month,
+year or window that holds it (`periodBackOf`, `windowBackOf`, `twelveMonthsBackOf`, `backOf`) with
+that day, or its month on a Year tab, picked (`slotOf`; a weighing by `nearestIndex`), so its figures
+show at once. The arrows step on from there. Sleep's Night tab steps through its last 30 nights
+only and has no picker.
+
+The day's half hours and hours (the timeline, the Day tabs of steps, heart rate, SpO₂ and stress)
+go by the clock, so on the two days a year the clocks change a reading still sits under its own
+time: the 02:00 hour is empty in October and holds both of its passes in April.
 
 ## Charts (0.8.0)
 
@@ -108,6 +142,17 @@ only when a bar reaches that high; the axis isn't stretched to show them.
   keeps the day until tapped again. Up-and-down drags scroll the page.
 - The battery chart on the watch's page keeps its readings through the week: a day's one value
   would hide the charging.
+
+## Sleep regularity (round 7)
+
+- On the Night tab, under the night's facts: the spread of bedtimes and of wake times over the last
+  7 and the last 30 nights up to the one shown, Mi Fitness's "regularity", as "± 40m".
+- The spread is the standard deviation round the nights' own average time, taken round the clock,
+  so 23:30 and 00:30 are 30 minutes either side of midnight and wake times about noon don't split.
+- The night only, not naps; a day whose longest sleep doesn't look like a night (under three
+  hours and starting between 06:00 and 18:00: a nap with the watch off overnight) is left out
+  (`bedtimeNightOf`, round 8). Fewer than three nights: a dash. Fewer than eight: one column of
+  however many there are. Past an hour (irregular in the sleep-regularity studies): amber.
 
 ## Weight (0.8.0)
 
@@ -160,12 +205,27 @@ the app with a result unanswered posts the usual Save / Not me notification.
   Sending is automatic (on open, hourly, after a weighing); pulling the page down syncs the watch
   and sends.
 - **Health Connect:** a dot, and Allow or Open.
+- **Autostart** and **Battery saver:** an amber dot and Allow, only while HyperOS's Autostart is off
+  or Android saves battery on xrnfit (`isIgnoringBatteryOptimizations` false). Battery saver's Allow
+  opens HyperOS's battery saver page for xrnfit ("No restrictions"), else Android's list.
 
 **Watch page:** picture, name, state; battery, days left, last sync; Sync now. Then Battery (the
-week's line), Heart rate (Off, Smart, 1, 10, 30 min), Notifications (on the watch, and app by app
-with today's count), Calls (call alerts), Log (today's events, earlier ones folded), Device
-(firmware, Bluetooth). Set up again and Forget watch are in the ⋮ menu; the set-up card shows by
-itself until a watch is set up.
+week's line), Heart rate (Off, Smart, 1, 10, 30 min) and Advanced sleep (the watch's advanced
+monitoring, shown once the watch has reported it; 1.3.1), High alert (Off, 100–150 bpm in tens)
+and Low alert (Off, 40, 45, 50 bpm), the watch's heart-rate alerts, picked from a menu and sent with
+the rest of the heart-rate setting on the next connect (round 5), Monitoring (Blood oxygen: Off,
+Sleep or All day as the watch offers them, or one switch for all day on a watch with the plain
+switch; Stress: all day on or off; each shown once the watch has reported it; round 7), Alarms
+(time, days and a switch each; a tap opens the clock and the weekday letters, with Delete; Add
+alarm while the watch has room; sent on the next connect as edits, deletions and new alarms (so a
+full watch has room for one added with a deletion), kept for the next connect unless every new
+alarm was answered, then read back; round 7), Notifications (on the watch; "Only apps I
+pick", off at first: on, a new app stays off the watch until switched on, and turning it either way
+leaves every listed app's switch as it was; then app by app with today's count: the 12 apps that
+notified it last, or with "Only apps I pick" tried to, newest first, then every app switched the
+other way from a new one, so its switch can always be turned back), Calls (call alerts), Log (today's events,
+earlier ones folded), Device (firmware, Bluetooth). Set up again and Forget watch are in the ⋮ menu;
+the set-up card shows by itself until a watch is set up.
 
 **Hub page:** its tile, the server, the user, the last send; today's records by kind. "Send all
 again" (forget Health Connect's changes token and send everything) is in the ⋮ menu.
@@ -177,7 +237,7 @@ again" (forget Health Connect's changes token and send everything) is in the ⋮
 - **About you:** sex, birthday (with the age) and height: what the scale's body fat needs. An
   owner who gave only the year of birth keeps it until a birthday is picked.
 - Each row opens a picker: a slider with − and + for figures, a calendar for the birthday.
-- What the hub holds, Sign out, the version.
+- What the hub holds, Update (a new build from the hub, 1.3.0), Sign out, the version.
 
 ## Today (an earlier layout, kept for its behaviour notes)
 
@@ -264,11 +324,23 @@ again" (forget Health Connect's changes token and send everything) is in the ⋮
 
 - **Phone:**
   - Health Connect holds the records, written by xrnfit (and by Gadgetbridge before 2026-11-16).
-  - xrnfit's own files hold the session (sealed with a Keystore key), the changes token, and
-    weighings not yet on the hub.
+  - xrnfit's own files hold the sign-in (the session or the device login, sealed with a Keystore
+    key), the changes token and a full read's cursors, weighings and deletions not yet on the hub,
+    the watch's stress not yet sent, the list of watch files not yet written to Health Connect,
+    the hub's last answers for the pages (`pages/`, at most 200, deleted on signing out), the
+    watch's battery and link log for a week (with the name of each app that notified it), and a
+    downloaded update until it's installed.
+  - The watch's raw activity files, as fetched, are kept 60 days in the app's own folder on shared
+    storage (`Android/data/com.xern.xrnfit/files/watch-raw/`): other apps can't read it, adb can.
   - Cloud backup takes nothing (`allowBackup=false` plus data-extraction rules).
 - **Hub:** `users/<user>/hub.sqlite`, table `health`, kept for good and backed up by the laptop's
-  `homeserver-check`. The sync password and read-only API tokens can read it.
+  `homeserver-check`. The sync password, a device login that reaches xrnhub, and the read-only API
+  tokens can read it.
+- **The watch**, over its encrypted Bluetooth link: each notification that passes the rules (app
+  name, title, text), a ringing call's caller (contact name and number), and what's playing (title,
+  artist), as long as each is switched on. They show on the watch's screen. The Watch page's
+  settings go too: the heart-rate interval and alerts, advanced sleep, blood oxygen and stress
+  measuring, and the alarms (times and days).
 - **Nothing else leaves the phone.**
 
 ## Sync
@@ -280,3 +352,6 @@ again" (forget Health Connect's changes token and send everything) is in the ⋮
 - **Heart-rate series** longer than 2,000 samples are cut into `id`, `id:1`, …, and a delete names each piece.
 - **Background:** a JobScheduler job runs hourly, any network, persisted, with linear backoff.
   - If Health Connect refuses reads in the background, the app uploads when opened instead.
+  - It also starts the watch's service if HyperOS killed it (allowed from the background by the
+    scale's companion pairing); four starts in a row that don't hold, an hour, two and four apart,
+    and it leaves it until the app is opened.

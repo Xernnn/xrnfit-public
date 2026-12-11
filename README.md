@@ -9,7 +9,7 @@ companion itself: it keeps the watch connected over Bluetooth, fetches its activ
 shows the phone's notifications and calls on it. It reads a QN-Scale body-composition scale over
 Bluetooth Low Energy too. Records go to Health Connect and to the owner's xrnhub on the home
 server, where they join the personal API. Kotlin and Jetpack Compose, Android 14 or later.
-Version 0.8.0 (build 22). AGPL-3.0, because the watch code is ported from Gadgetbridge.
+Version 1.6.0 (build 35). AGPL-3.0, because the watch code is ported from Gadgetbridge.
 
 Its look borrows from the three apps it replaced, in its own code and artwork; the comparison is
 [at the end](#coming-from-google-fit-mi-fitness-and-renpho).
@@ -21,12 +21,12 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
 | Health | Health, further down | Steps |
 | --- | --- | --- |
 | ![Health: the day's steps ring, the week's rings, and a card per measure](docs/screenshots/health.png) | ![Health: blood oxygen, stress, weight and body-fat cards, and the day by the half hour](docs/screenshots/health-cards.png) | ![Steps by week, bars in their tier colours against the goal lines](docs/screenshots/steps.png) |
-| The day's steps against the goal, the week as rings, a card per measure. | SpO₂, stress, weight and body fat, then the day by the half hour. | A week's bars in their tier colours, with the goal, silver and gold lines. |
+| The day's steps against the goal, the week as rings, a card per measure. | SpO₂, stress, weight and body fat, then the day by the half hour. | A week's bars in their tier colours, with the goal, silver, gold and diamond lines. |
 
 | Heart rate | Sleep | Blood oxygen |
 | --- | --- | --- |
 | ![Heart rate for a day, one half hour read with a finger](docs/screenshots/heart.png) | ![A night's sleep: the clock, the stages and their shares](docs/screenshots/sleep.png) | ![Blood oxygen for a day](docs/screenshots/blood-oxygen.png) |
-| A day by the half hour, read with a finger; zones and the resting trend below. | A night on a 24-hour clock, its stages, and their shares. | A day's readings, asleep against awake, and by level. |
+| A day by the half hour, read with a finger; zones and the resting trend below. | A night and any nap on a 24-hour clock, its stages, and their shares. | A day's readings, asleep against awake, and by level. |
 
 | Weight | Body fat | Weigh in |
 | --- | --- | --- |
@@ -42,15 +42,21 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
 
 - **Health.** The xrnfit tile up top, a dot for the watch's sync (green, amber after 90 minutes,
   grey when it's away), and a day chooser: Today, Yesterday, then each day before, by the arrows
-  or a swipe. The day's steps ring against the goal, laps and all. Its week, Monday to Sunday, as
-  rings, a tap on one picking that day, the arrows going a week back. A card each for heart rate
+  or a swipe. The day's steps ring against the goal, laps and all, what it still needs for the
+  next tier ("1,840 to Gold"), with the streak of days on goal beside it. Its week, Monday to
+  Sunday, as rings with each tier's days as small medals, a tap on one picking that day, the arrows
+  going a week back. A card each for heart rate
   (hour by hour), sleep (by stage), distance and active energy (the week as bars), blood oxygen,
   stress, weight (its last 30 days, a point a day) and body fat, all for the day chosen; each shows
   the last 7 days against the 4 weeks before, and opens its page. Then the day by the half hour.
 - **Step tiers.** A day's steps are blue short of the goal, bronze past it, silver at one and a half
-  times it and gold at twice it, on every ring and bar: the hero ring, the week's rings, the steps
-  bars on every tab, and each half hour of a day by the steps so far. Only gold days are ticked.
-  The steps bars draw the silver and gold lines beside the goal's when a bar reaches them.
+  times it, gold at twice it, diamond at two and a half times it and master at three times it
+  (glossy black with white sparks), on every ring and bar: the hero ring, the week's rings, the
+  steps bars on every tab, and each half hour of a day by the steps so far. Only gold, diamond and
+  master days are ticked. The steps bars draw the silver, gold, diamond and master lines beside the
+  goal's when a bar reaches them. The Steps Week, Month, Year and All tabs show the period's own
+  medal (from its average day, with what that day still needs for the next tier), each tier's days
+  as a row of medals, and the period before's medal and counts in grey.
 - **Charts.** Every chart longer than a day shows one value a day (a weighing day's last weighing,
   a day's mean and range of heart rate, SpO₂ and stress, a day's total), spaced by date, across the
   card's width, with ticks that suit the stretch (weekdays and dates, the 1st/8th/15th/22nd/29th,
@@ -59,31 +65,45 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
   calendar weeks and months, the days still to come as empty slots. Pressing or dragging reads a
   day: a guide, the point, its date and value, and the figure above follows the finger; a tap
   keeps it.
-- **Detail pages**, each stepping back by its period with ‹ ›:
+- **Detail pages**, each stepping back by its period with ‹ ›, or straight to any date from a
+  picker on the period's title: the day, week, month or year holding it, with that day picked:
   - **Steps:** by week (Monday to Sunday), month, year or all against the goal.
   - **Heart rate:** a day, or each day's range and resting rate over the last 7 or 30 days or the
     twelve months, and the resting trend.
-  - **Sleep:** each night's stages as a hypnogram with their shares, or nights stacked by stage.
+  - **Sleep:** a day's night and naps on a 24-hour clock, each drawn in its stages' colours, with the
+    time asleep in all of them (a tap on one shows its own), the night's stages as a hypnogram with
+    their shares, and how regular bedtimes and wake times have been over the last 7 and 30 nights
+    ("± 40m", the spread either side of the usual); or nights stacked by stage.
   - **Weight:** the gauge with the goal, what's left and the weeks to it at this pace; the weight
     over the last 7, 30, 90 or 365 days, or all; the change over 7, 30 and 90 days, the pace a
-    week, the window's lowest and highest; BMI on its bands; every weighing.
+    week, the window's lowest and highest; BMI on its bands; every weighing, each of which a tap
+    can delete (a guest's saved as yours): from the hub, and from Health Connect when xrnfit wrote
+    it there.
   - **Body fat:** the latest on its Low / Standard / High bands with fat and lean mass; body fat
     over the period on its bands; fat mass and lean mass, each on its own scale; muscle, water,
     visceral fat, protein, bone and metabolic age, each with its band and its trend; the body type
     and all 12 measures. Body composition needs your height, birthday and sex, set in Me.
 
-  They read from the hub, so imported years show too.
+  They read from the hub, so imported years show too. The hub's last answers are kept in the app's
+  own files, so the pages show the last figures while the hub can't be reached.
 - **Devices.** The watch, the scale and the hub as cards (picture, name, state, battery, last
   sync), and Health Connect access. The watch's page: battery and days left, Sync now, the
-  week's battery line, the heart-rate interval (Off, Smart, 1, 10 or 30 minutes), notifications
-  (on or off, then app by app with today's count), call alerts, a log, and the firmware; setting
+  week's battery line, the heart-rate interval (Off, Smart, 1, 10 or 30 minutes), advanced sleep
+  monitoring (the watch tells REM apart only with it on), the high and low heart-rate alerts that
+  make the watch buzz (Off, 100 to 150 bpm; Off, 40 to 50 bpm), blood oxygen measuring (off, in
+  sleep or all day) and all-day stress measuring, the watch's alarms (time, days, on or off; up to
+  the ten it holds), notifications
+  (on or off; "Only apps I pick", off at first, after which a new app stays off the watch until
+  switched on; then app by app with today's count, every app switched the other way from a new one
+  staying listed so it can be switched back), call alerts, a log, and the firmware; setting
   up and forgetting it are in its menu. The hub's page: where it is, the last send, and today's
   records by kind; "Send all again" is in its menu, for mending the hub. Sending is automatic.
 - **Setting up the watch.** Pair it in Android's Bluetooth settings first. The set-up card on the
   watch's page lists the bonded watches; pick one and give its auth key (32 hex digits, from the
   watch's old vendor app, see below). The key is kept sealed with an Android Keystore key.
 - **Me.** Goals for steps, sleep and weight. Sex, birthday and height, which the scale needs for
-  its body fat. Each row opens a picker.
+  its body fat. Each row opens a picker. **Update** installs a new build from the hub on a tap (see
+  "Updates" below).
 - **Weigh in** (the weight card, the weight page, or the scale's card) opens a sheet over the page:
   step on, the live weight, then the weight with the scale's body fat, BMI and the change since
   the last weighing, and Save or Discard. Stepping on the scale with the app open opens it too.
@@ -99,37 +119,60 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
   last saved one is held instead, and a notification asks: Save, or Not me (dismissing it is Not
   me too). Only the newest is held, and one left unanswered for 24 hours is dropped.
 - **Uploads.** New and changed Health Connect records go to the hub every hour, when the app opens,
-  and after each weighing. A deleted record is deleted on the hub too. The watch's stress, which
-  Health Connect has no type for, waits in a small queue in the app and goes straight to the hub.
+  after each round with the watch and after each weighing; one asked for while another runs goes
+  after it. A deleted record is deleted on the hub too. The watch's stress, which Health Connect has
+  no type for, waits in a small queue in the app and goes straight to the hub.
 - **The watch.** A foreground service keeps it connected over Bluetooth and reconnects after a
-  drop, waiting longer each time up to 15 minutes while the watch is away, and trying at once on
-  unlock, when Bluetooth comes on, or when the watch reaches for the phone. On each connect it sets
-  the watch's clock and sends the owner's profile. It fetches the watch's activity files on
-  connect, hourly, on unlock and on Sync, keeps each file before acknowledging it (the watch
-  deletes it then), and writes steps, distance, active energy, heart rate, resting heart rate,
-  blood oxygen and sleep to Health Connect, from where they go to the hub. A file fetched again
-  replaces its own records rather than adding to them. A file that fails to arrive whole three
-  rounds in a row is kept as `.bad` and acknowledged, so the newer ones still come.
+  drop, waiting longer each time up to 15 minutes while the watch is away (a link that drops within
+  a minute of connecting doesn't start the wait over), and trying at once on unlock, on Sync now,
+  when Bluetooth comes on, or when the watch reaches for the phone. A watch
+  unpaired in Android's settings shows "Watch not paired" and waits. On each connect it sets the
+  watch's clock and sends the owner's profile; the clock is set again after a daylight-saving
+  change. It fetches the watch's activity files on connect, hourly (by an alarm, so the hour holds
+  while the phone sleeps), on unlock and on Sync (one asked for while the watch was away is the
+  connect's round), keeps each file before acknowledging it (the watch deletes it then), and writes
+  steps, distance, active energy, heart rate, resting heart rate, blood oxygen and sleep to Health
+  Connect, from where they go to the hub. A file fetched again replaces its own records rather than
+  adding to them: a night sent again, longer, keeps its bedtime and so its record, while two sleeps
+  that start in the same hour are two records (by the bed minute; one written before that change
+  keeps its bed-hour id). A file Health Connect doesn't take whole (refused, a kind not allowed, or the app stopped before the
+  write) stays on a "not written yet" list, kept before the acknowledgement, and is written again
+  on later rounds until it is. A file that fails to arrive whole three rounds in a row is kept as
+  `.bad` and acknowledged, so the newer ones still come.
 - **Notifications and calls on the watch.** Notifications use Gadgetbridge's default rules (no
   ongoing, silent, media or summary ones, none while the phone's screen is on); dismissing works
   both ways. A ringing phone shows the caller; the watch can reject the call or mute it.
+- **Music on the watch.** The watch's music screen shows what the phone is playing (title, artist,
+  position, playing or paused) and its play, pause, previous, next and volume buttons control the
+  phone's player, read through the notification listener's media access (no other permission).
 
 ## Sync
 
 Everything goes to xrnhub's `POST /api/health` (xrnhub `docs/api.md`, "Sending health records") and
 is read back from `/api/v1/health/*`.
 
-- **Sign-in:** the shared sync login, traded once for xrnhub's 30-day session cookie, which is
-  renewed while the app is in use. The password is never stored.
+- **Sign-in:** a device login (`xrndev_…`, made on the server with `xrn-device add phone-xrnfit
+  --services xrnhub`, home-server `docs/device-tokens.md`), pasted once into the sign-in page's
+  Device login field, kept sealed with an Android Keystore key and sent as `Authorization: Bearer`
+  on every request; or the shared sync login, traded once for xrnhub's 30-day session cookie, which
+  is renewed while the app is in use. The password is never stored.
+- **Signed out:** when the hub refuses the sign-in (401), uploads stop and one silent notification
+  says "Sign in again"; nothing is tried until the next sign-in. A device login the hub answers
+  with 403 was made for other services: the Hub card says so, and it isn't retried.
 - **Resuming:** Health Connect's changes token only moves on after the hub has answered, so a
   failed upload sends the same records again. The hub replaces records by id, so that's harmless.
+  Sending everything ("Send all again", a newly allowed kind, an expired token) keeps where each
+  kind has got to after every page, so a job that's stopped goes on from there next time.
 - **A record the hub refuses:** it is found by halving the batch and skipped, so it can't hold up
   the rest.
 - **Offline weighings:** a weighing taken offline waits in a file until the hub has it.
 
-The watch's records arrive as source `xrnfit-watch` (`gadgetbridge` before 2026-11-16) and the
-scale's as `xrnfit-scale`. The hub counts one source per day, so imported history and live data
-never add up twice.
+The watch's records arrive as source `xrnfit-watch` (`gadgetbridge` before 2026-11-16), the
+scale's as `xrnfit-scale`, and the phone's own step counter's as `phone` (until 2026-11-27 under
+Health Connect's package names for it, cut to 60 characters, which changed with its updates). The
+hub counts one source per day for imported history, so it and live data never add up twice. Since
+1 Dec 2026 steps, distance and active energy count each quarter hour from whichever of the watch and
+the phone counted more (a day the watch stayed in the drawer is the phone's).
 
 ## Build and test
 
@@ -138,7 +181,8 @@ never add up twice.
 python3 -m unittest tools/test_import_history.py   # the history importer, on made-up exports
 python3 -m unittest tools/test_make_samples.py     # the made-up test files are what tools/make_samples.py writes
 ANDROID_USER_HOME=$HOME/.android ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release.apk
-~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/release/app-release.apk
+python3 scripts/release.py --check   # everything a release checks, short of publishing
+python3 -m unittest scripts/test_release.py
 android preview render "?:app" --fqn=com.xern.xrnfit.ui.PreviewsKt.HealthDarkPreview   # one screen from made-up data, no phone
 ```
 
@@ -149,8 +193,21 @@ client and the manifest.
 Releases are signed with the laptop's debug key, `~/.android/debug.keystore` (SHA-256 95:2D:DB…),
 as xrnwal and xrnhub are. Without `ANDROID_USER_HOME`, AGP 9 uses a different key, and the
 install fails as an incompatible update. Use the release build day to day; R8 only shrinks there.
-CI (`.github/workflows/ci.yml`) runs the unit tests and a debug build on every push to `main` and
-every pull request.
+The app compiles against Android 37.2 (`platforms;android-37.2` in the SDK) and targets
+Android 16 (API 36); docs/status.md says why not 17 yet.
+CI (`.github/workflows/ci.yml`) runs the unit tests and a debug build once per pull request, a newer
+push cancelling the older run; on `main` it runs by hand ("Run workflow").
+
+### Updates
+
+Since 1.3.0 the phone updates without the cable. `python3 scripts/release.py`, from `main` with a
+clean tree and a bumped `versionCode`, builds the release, checks its signer and permissions, and
+publishes the APK and `app.json` to the hub (`<hub data>/update/xrnfit/`, read from
+`~/.config/xrnfit/release.json`, never in the repo). The app looks for it hourly and when it opens
+(`GET api/xrnfit/update` on the hub), downloads and checks it (size, SHA-256, package, build, the
+installed app's signer), says "Update ready", and hands it to Android's installer on a tap in Me.
+The first opening after an update goes to Devices while HyperOS's Autostart is off. A build without
+this, such as 1.2.0, still needs one install by cable.
 
 `ui/Previews.kt` draws every screen from made-up data, dark and light, through Google's `android`
 command; the screenshots above come from it.
@@ -163,7 +220,14 @@ on the phone (`/sdcard/Android/data/com.xern.xrnfit/files/watch-raw/`).
 
 After installing on HyperOS, allow Autostart for xrnfit (Settings → Apps → xrnfit → Autostart, or
 `adb shell cmd appops set com.xern.xrnfit 10008 allow`). An update sets it back to off, and without
-it HyperOS refuses to restart the watch service and won't bind the notification listener.
+it HyperOS refuses to restart the watch service and won't bind the notification listener. While
+it's off, the Devices tab shows an Autostart row whose Allow opens HyperOS's page for it. Set
+HyperOS's battery saver for xrnfit to "No restrictions" too: while Android saves battery on xrnfit,
+Devices shows a Battery saver row whose Allow opens that page. If
+HyperOS kills the watch service, the hourly upload job, when HyperOS lets it run, starts the service
+again (Android allows a foreground service from the background here because of the scale's
+companion pairing). Four starts in a row that don't hold, an hour, two and four apart, and it
+waits until the app is opened; the Watch page's history shows each one.
 
 ## Limits
 
@@ -173,8 +237,8 @@ it HyperOS refuses to restart the watch service and won't bind the notification 
 - One scale family: QN-protocol scales, which advertise as `QN-Scale`. Body composition needs
   sex, birthday and height in Me.
 - No workouts, GPS or routes, and no data from other apps beyond what Health Connect holds.
-- Call alerts on a real call, a whole day and night with the link in the background, and starting
-  after a reboot haven't been tried yet ([docs/status.md](docs/status.md)).
+- Call alerts on a real call and starting after a reboot haven't been tried yet
+  ([docs/status.md](docs/status.md)). A day and a night with the link in the background is checked.
 - The watch's weather and some other requests go unanswered; it doesn't seem to mind.
 
 ## Server
@@ -193,7 +257,7 @@ scale) on 2026-11-15, and from Gadgetbridge, which ran the watch for a day in be
 - **Renpho:** the weight gauge with its change figures, the BMI scale, and the body-fat bands.
 
 What's different: everything stays on the phone and the owner's hub; one app does the watch, the
-scale and the history; the step tiers (bronze, silver, gold) are xrnfit's own; and there are no
+scale and the history; the step tiers (bronze, silver, gold, diamond, master) are xrnfit's own; and there are no
 workouts, social features or firmware updates. The watch's auth key still has to come from Mi
 Fitness once (from its log), and again after a factory reset of the watch.
 
@@ -206,7 +270,7 @@ nothing:
 python3 tools/import_history.py --hub https://<server>/xrnhub --takeout takeout-….zip --renpho "RENPHO Health-….csv" --dry-run
 ```
 
-It signs in from a netrc file (default `~/.config/xrnhub/netrc`). Leave out `--dry-run` to send.
+It signs in from a netrc file (`--netrc`; by default the login keyring's copy in RAM). Leave out `--dry-run` to send.
 
 ## Credits
 

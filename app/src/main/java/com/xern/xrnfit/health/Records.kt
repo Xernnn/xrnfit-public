@@ -42,18 +42,23 @@ const val SCALE_SOURCE = "xrnfit-scale"
 
 /** What xrnfit writes for the watch it talks to itself (it used to be Gadgetbridge's). */
 const val WATCH_SOURCE = "xrnfit-watch"
+
+/** The phone's own step counter, which Health Connect names under a package that changes with each of its updates. */
+const val PHONE_SOURCE = "phone"
+private const val PHONE_PACKAGE = "com.android.healthconnect.phone"
 private val NOT_SOURCE = Regex("[^a-z0-9.-]")
 private val ID = Regex("[A-Za-z0-9._:-]{1,100}")
 
 /**
  * The hub's name for whoever wrote a record: `gadgetbridge` for any of its builds, so the hub's
- * "watch first" day rule finds it, `xrnfit-watch` for xrnfit's own watch records, and the package
- * name otherwise. Null for xrnfit's own weighings, which went to the hub directly with their
- * impedance.
+ * "watch first" day rule finds it, `xrnfit-watch` for xrnfit's own watch records, `phone` for the
+ * phone's own step counter, and the package name otherwise. Null for xrnfit's own weighings, which
+ * went to the hub directly with their impedance.
  */
 fun sourceOf(packageName: String, own: String, weight: Boolean = false): String? = when {
     packageName == own -> if (weight) null else WATCH_SOURCE
     packageName.startsWith(GADGETBRIDGE) -> "gadgetbridge"
+    packageName.startsWith(PHONE_PACKAGE) -> PHONE_SOURCE
     else -> packageName.lowercase().replace(NOT_SOURCE, "-").let { if (it.firstOrNull()?.isLetter() == true) it else "app-$it" }.take(60)
 }
 

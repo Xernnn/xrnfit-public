@@ -84,6 +84,8 @@ class ScaleLink(
 
     /** The weighing, or the settled weight if the scale went quiet first, or null for neither. */
     suspend fun weigh(timeoutMs: Long): Reading? {
+        // Deprecated in 17 for connectGatt(BluetoothGattConnectionSettings, …), which 14 to 16 don't have.
+        @Suppress("DEPRECATION")
         val gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
             ?: throw ScaleGone("Bluetooth is off")
         try {

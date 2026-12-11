@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,7 @@ import com.xern.xrnfit.data.DASH
 import com.xern.xrnfit.data.Held
 import com.xern.xrnfit.data.HealthNow
 import com.xern.xrnfit.data.Sex
+import com.xern.xrnfit.data.UpdateState
 import com.xern.xrnfit.data.WeightDoc
 import com.xern.xrnfit.data.ageOf
 import com.xern.xrnfit.data.count
@@ -72,6 +74,8 @@ data class MeView(
     /** What the hub holds, from GET /api/v1/health. */
     val held: Held? = null,
     val today: LocalDate = LocalDate.now(),
+    /** A new build from the hub: ready, being fetched, or how the last look went. */
+    val update: UpdateState? = null,
 )
 
 /** What Me can change. */
@@ -83,6 +87,8 @@ class MeActions(
     val setBirthDate: (LocalDate) -> Unit = {},
     val setSex: (Sex) -> Unit = {},
     val signOut: () -> Unit = {},
+    /** Installs the ready build, or looks for one. */
+    val update: () -> Unit = {},
 )
 
 private val BIRTHDAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
@@ -93,6 +99,7 @@ fun MeTab() {
     val today = LocalDate.now()
     val weights = rememberDoc<WeightDoc>("api/v1/health/weight?from=${today.minusDays(30)}&to=$today")
     val now = rememberDoc<HealthNow>("api/v1/health")
+    val update by model.updates.state.collectAsState()
     MeContent(
         MeView(
             user = model.session?.user.orEmpty(),
@@ -107,6 +114,7 @@ fun MeTab() {
             latestKg = weights.value?.weighings.orEmpty().maxByOrNull { epochOf(it.at) ?: 0L }?.kg,
             held = now.value?.held,
             today = today,
+            update = update,
         ),
         MeActions(
             setStepsGoal = model::changeStepsGoal,
@@ -116,8 +124,20 @@ fun MeTab() {
             setBirthDate = model::changeBirthDate,
             setSex = model::changeSex,
             signOut = model::signOut,
+            update = model::tapUpdate,
         ),
     )
+}
+
+/** Me → Update's value, and whether it's as it should be (nothing to tap for). */
+fun updateRow(state: UpdateState): Pair<String, Boolean> = when (state) {
+    UpdateState.Unknown -> "Check" to false
+    UpdateState.Checking -> "Checking" to true
+    is UpdateState.Downloading -> "${state.percent}%" to true
+    UpdateState.UpToDate -> "Up to date" to true
+    is UpdateState.Ready -> "Install ${state.versionName}" to false
+    UpdateState.Installing -> "Installing" to true
+    is UpdateState.Failed -> state.label to false
 }
 
 /** Which row is being changed, so its picker is up. */
@@ -172,6 +192,17 @@ fun MeContent(v: MeView, a: MeActions = MeActions()) {
                         Stat(count(held.weight.toDouble()), "weighings", Modifier.weight(1f), colors.weight)
                     }
                     held.first?.let { Text("Since " + runCatching { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)) }.getOrDefault(it), Modifier.fillMaxWidth().padding(top = 8.dp), style = Type.small, color = colors.muted, textAlign = TextAlign.Center) }
+                }
+            }
+        }
+        v.update?.let { state ->
+            item {
+                RowsCard {
+                    val (value, fine) = updateRow(state)
+                    SettingRow("Update", onClick = a.update) {
+                        if (state is UpdateState.Ready) SmallAction(value, onClick = a.update)
+                        else Text(value, style = Type.label, color = if (fine) colors.muted else colors.accent)
+                    }
                 }
             }
         }

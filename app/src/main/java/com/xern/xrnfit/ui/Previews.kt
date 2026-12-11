@@ -52,8 +52,8 @@ private fun sampleNight(day: LocalDate, minutes: Double = 412.0): SleepSession {
 
 private fun sampleDay(d: LocalDate, back: Int): HealthDay {
     val k = back % 7
-    // Short of the 6,000 goal, past it, one and a half times it and twice it, so every tier shows.
-    val steps = if (back == 0) 8240.0 else listOf(8120.0, 5230.0, 12940.0, 9800.0, 3105.0, 15870.0, 6220.0)[k] + (back % 11) * 180
+    // Short of the 6,000 goal, past it, one and a half, twice, two and a half and three times it, so every tier shows.
+    val steps = if (back == 0) 8240.0 else listOf(8120.0, 5230.0, 12940.0, 9800.0, 3105.0, 17330.0, 6220.0)[k] + (back % 11) * 180
     return HealthDay(
         d.toString(),
         steps = steps,
@@ -125,6 +125,7 @@ private val sampleHealth = HealthView(
     stepsGoal = 6000,
     sleep = sampleNight(today),
     sleepGoalMin = 480,
+    sleeps = listOf(sampleNight(today), sampleNap),
     resting = 56.0,
     latest = Beat(iso(today, 19, 50), 72.0),
     heart = sampleHeart,
@@ -136,9 +137,10 @@ private val sampleHealth = HealthView(
     spo2 = sampleSpo2,
     stress = sampleStress,
     days = sampleDays,
-    halves = com.xern.xrnfit.data.halfHours(sampleMinutes, today.atStartOfDay(zone).toInstant().toEpochMilli()).toList(),
+    halves = com.xern.xrnfit.data.halfHours(sampleMinutes, today, zone).toList(),
     weightGoal = 76.0,
     nowShare = 0.83f,
+    streak = 12,
 )
 
 /** The Health page on a day before today: that day's figures, and the week with it picked. */
@@ -151,6 +153,7 @@ private fun sampleHealthOn(day: LocalDate): HealthView {
         sync = com.xern.xrnfit.data.Freshness.STALE,
         steps = d.steps,
         sleep = sampleNight(day, d.sleep!!.minutes),
+        sleeps = listOf(sampleNight(day, d.sleep!!.minutes)),
         resting = d.heartRate?.resting,
         latest = null,
         heart = back(sampleHeart).map { it.first to it.second + 4 },
@@ -160,7 +163,7 @@ private fun sampleHealthOn(day: LocalDate): HealthView {
         stress = back(sampleStress),
         days = sampleDays.filter { !LocalDate.parse(it.date).isAfter(day) },
         // The same walks, scaled to the day's total.
-        halves = com.xern.xrnfit.data.halfHours(sampleMinutes.map { it.copy(at = it.at - shift, steps = it.steps * d.steps!!.toLong() / 8231) }, day.atStartOfDay(zone).toInstant().toEpochMilli()).toList(),
+        halves = com.xern.xrnfit.data.halfHours(sampleMinutes.map { it.copy(at = it.at - shift, steps = it.steps * d.steps!!.toLong() / 8231) }, day, zone).toList(),
         nowShare = null,
     )
 }
@@ -181,6 +184,23 @@ fun HealthLightPreview() = Frame(dark = false) { HealthContent(sampleHealth, wei
 @Preview(name = "Health yesterday", widthDp = 393, heightDp = 2000)
 @Composable
 fun HealthYesterdayPreview() = Frame { HealthContent(sampleHealthOn(today.minusDays(1)), weighIn = {}) }
+
+/** A master day: past three times the goal, the ring glossy black with sparks, the timeline's last bars too. */
+@Preview(name = "Health master day", widthDp = 393, heightDp = 1500)
+@Composable
+fun HealthMasterPreview() = Frame {
+    HealthContent(sampleHealth.copy(steps = 19_480.0, halves = sampleHealth.halves.map { it * 19_480 / 8_231 }), weighIn = {})
+}
+
+@Preview(name = "Health master day light", widthDp = 393, heightDp = 700)
+@Composable
+fun HealthMasterLightPreview() = Frame(dark = false) {
+    HealthContent(sampleHealth.copy(steps = 19_480.0, halves = sampleHealth.halves.map { it * 19_480 / 8_231 }), weighIn = {})
+}
+
+@Preview(name = "Health long streak", widthDp = 393, heightDp = 700)
+@Composable
+fun HealthLongStreakPreview() = Frame(dark = false) { HealthContent(sampleHealth.copy(streak = 400, streakMore = true), weighIn = {}) }
 
 @Preview(name = "Health empty", widthDp = 393, heightDp = 1900)
 @Composable
@@ -235,12 +255,40 @@ fun StepsPreview() = Frame {
     StepsDayContent(StepsDayView(today, today, sampleMinutes, 8240.0, 6000, 5520.0, 352.0, 5560.0, at(19, 50)))
 }
 
-@Preview(name = "Steps week", widthDp = 393, heightDp = 900)
+@Preview(name = "Steps week", widthDp = 393, heightDp = 1100)
 @Composable
 fun StepsWeekPreview() = Frame {
     val (from, to) = periodOf("week", today, 0)
-    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000)
+    val (bf, bt) = periodOf("week", today, 1)
+    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000, before = sampleDays, beforeFrom = bf, beforeTo = bt, onJump = {})
 }
+
+/** A week jumped to with the title's picker: that week, the picked day's figures and tier. */
+@Preview(name = "Steps week jumped to a day", widthDp = 393, heightDp = 1100)
+@Composable
+fun StepsWeekJumpedPreview() = Frame {
+    val (from, to) = periodOf("week", today, 2)
+    val (bf, bt) = periodOf("week", today, 3)
+    TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000, picked = 2, canForward = true, before = sampleDays, beforeFrom = bf, beforeTo = bt, onJump = {})
+}
+
+@Preview(name = "Steps year", widthDp = 393, heightDp = 1300)
+@Composable
+fun StepsYearPreview() = Frame(dark = false) {
+    val (from, to) = periodOf("year", today, 0)
+    val (bf, bt) = periodOf("year", today, 1)
+    TotalsContent(Amount.STEPS, "year", PERIOD_TABS, from, to, today, sampleYear, 6000, before = sampleAll, beforeFrom = bf, beforeTo = bt, onJump = {})
+}
+
+@Preview(name = "Steps day master", widthDp = 393, heightDp = 700)
+@Composable
+fun StepsMasterDayPreview() = Frame {
+    StepsDayContent(StepsDayView(today, today, sampleMinutes.map { it.copy(steps = it.steps * 19_480 / 8_231) }, 19_480.0, 6000, 13_400.0, 830.0, 9_100.0, at(19, 50)), onJump = {})
+}
+
+@Preview(name = "Jump to a date", widthDp = 393, heightDp = 700)
+@Composable
+fun JumpPickerPreview() = Frame { JumpPicker(today.minusDays(40), today, {}, {}) }
 
 @Preview(name = "Steps this week, midweek", widthDp = 393, heightDp = 900)
 @Composable
@@ -257,11 +305,12 @@ fun StepsWeekLightPreview() = Frame(dark = false) {
     TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000)
 }
 
-@Preview(name = "Steps month", widthDp = 393, heightDp = 900)
+@Preview(name = "Steps month", widthDp = 393, heightDp = 1200)
 @Composable
 fun StepsMonthPreview() = Frame {
     val (from, to) = periodOf("month", today, 0)
-    TotalsContent(Amount.STEPS, "month", PERIOD_TABS, from, to, today, sampleDays, 6000, picked = 11)
+    val (bf, bt) = periodOf("month", today, 1)
+    TotalsContent(Amount.STEPS, "month", PERIOD_TABS, from, to, today, sampleDays, 6000, picked = 11, before = sampleDays, beforeFrom = bf, beforeTo = bt, onJump = {})
 }
 
 @Preview(name = "Steps all", widthDp = 393, heightDp = 1300)
@@ -328,14 +377,14 @@ fun HeartMonthPreview() = Frame {
 @Composable
 fun SleepMonthPreview() = Frame {
     val (from, to) = periodOf("month", today, 0)
-    SleepContent("month", {}, NightView(null, emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays)
+    SleepContent("month", {}, NightView(emptyList(), emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays)
 }
 
 @Preview(name = "Sleep week", widthDp = 393, heightDp = 1000)
 @Composable
 fun SleepWeekPreview() = Frame {
     val (from, to) = periodOf("week", today, 1)
-    SleepContent("week", {}, NightView(null, emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays, canForward = true, initialPick = 2)
+    SleepContent("week", {}, NightView(emptyList(), emptyList(), 480, emptyList(), emptyList(), false), from = from, to = to, today = today, days = sampleDays, canForward = true, initialPick = 2)
 }
 
 @Preview(name = "Heart day", widthDp = 393, heightDp = 1900)
@@ -348,7 +397,44 @@ fun HeartPreview() = Frame {
 @Composable
 fun SleepPreview() = Frame {
     val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
-    SleepContent("night", {}, NightView(sampleNight(today), earlier, 480, sampleHeart.take(70), sampleSpo2, false))
+    SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), earlier, 480, sampleHeart, sampleSpo2, false))
+}
+
+@Preview(name = "Sleep night light", widthDp = 393, heightDp = 1000)
+@Composable
+fun SleepLightPreview() = Frame(dark = false) {
+    val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
+    SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), earlier, 480, sampleHeart, sampleSpo2, false))
+}
+
+/** Thirty nights whose bedtimes wander about 40 minutes either side of 23:20, and wake times less. */
+private val sampleRecent = (29 downTo 0).map { back ->
+    val day = today.minusDays(back.toLong())
+    val bed = day.minusDays(1).atTime(23, 20).plusMinutes((sin(back * 1.7) * 45).toLong())
+    val wake = day.atTime(6, 40).plusMinutes((sin(back * 2.3) * 20).toLong())
+    SleepSession(day.toString(), bed.atZone(zone).toOffsetDateTime().toString(), wake.atZone(zone).toOffsetDateTime().toString(), 412.0, "gadgetbridge")
+}
+
+@Preview(name = "Sleep night regularity", widthDp = 393, heightDp = 1800)
+@Composable
+fun SleepRegularityPreview() = Frame {
+    val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
+    SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), earlier, 480, sampleHeart, sampleSpo2, false, recent = sampleRecent))
+}
+
+@Preview(name = "Sleep night, five nights", widthDp = 393, heightDp = 1800)
+@Composable
+fun SleepRegularityFewPreview() = Frame(dark = false) {
+    val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
+    SleepContent("night", {}, NightView(listOf(sampleNight(today)), earlier, 480, sampleHeart, sampleSpo2, false, recent = sampleRecent.takeLast(5)))
+}
+
+/** The same day with its nap tapped: the nap's own time and readings. */
+@Preview(name = "Sleep nap", widthDp = 393, heightDp = 1000)
+@Composable
+fun SleepNapPreview() = Frame {
+    val earlier = (14 downTo 1).map { sampleNight(today.minusDays(it.toLong())) }
+    SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), earlier, 480, sampleHeart, sampleSpo2, false), initialSleep = 1)
 }
 
 private fun weighRange(range: String): WeighRange {
@@ -416,6 +502,7 @@ fun DevicesSetUpPreview() = Frame(dark = false) {
         DevicesView(
             watchStatus = "Not set up", scaleAddress = null, lastWeighing = null, healthAvailable = true, healthOk = false,
             uploading = false, lastUpload = null, problem = "Can't reach the server", pairing = "Step on the scale, then pick QN-Scale",
+            autostartOff = true, batteryRestricted = true,
         ),
     )
 }
@@ -443,11 +530,64 @@ fun WatchPreview() = Frame {
     WatchContent(
         WatchView(
             ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
-            log = sampleBattery, heartEvery = 10,
+            log = sampleBattery, heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
             apps = listOf(NoteApp("a", "Messages", 12, true), NoteApp("b", "Mail", 4, true), NoteApp("c", "Chat", null, false)),
             events = sampleEvents, firmware = "2.2.110", address = "00:00:5E:00:53:02", now = at(19, 50),
         ),
     )
+}
+
+@Preview(name = "Watch heart alerts", widthDp = 393, heightDp = 900)
+@Composable
+fun WatchHeartAlertsPreview() = Frame(dark = false) {
+    WatchContent(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+            heartEvery = 10, advancedSleep = true, alertHigh = 120, alertLow = 45, now = at(19, 50),
+        ),
+    )
+}
+
+private val sampleAlarms = listOf(
+    com.xern.xrnfit.watch.proto.WatchAlarm(1, 6, 30, 0b0011111, on = true),
+    com.xern.xrnfit.watch.proto.WatchAlarm(2, 8, 0, 0b1100000, on = false),
+    com.xern.xrnfit.watch.proto.WatchAlarm(3, 13, 45, 0, on = true),
+)
+
+@Preview(name = "Watch monitoring", widthDp = 393, heightDp = 1100)
+@Composable
+fun WatchMonitoringPreview() = Frame {
+    WatchContent(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+            heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
+            spo2 = com.xern.xrnfit.watch.proto.Spo2Config(allDayCapable = 1, mode = com.xern.xrnfit.watch.proto.Spo2Config.ALL_DAY, interval = 10),
+            stressAllDay = true, alarms = sampleAlarms, now = at(19, 50),
+        ),
+    )
+}
+
+@Preview(name = "Watch monitoring, plain switch", widthDp = 393, heightDp = 1100)
+@Composable
+fun WatchMonitoringLightPreview() = Frame(dark = false) {
+    WatchContent(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+            heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
+            spo2 = com.xern.xrnfit.watch.proto.Spo2Config(allDayCapable = 1, mode = com.xern.xrnfit.watch.proto.Spo2Config.OFF, interval = 0),
+            stressAllDay = false, alarms = sampleAlarms.take(1), now = at(19, 50),
+        ),
+    )
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Preview(name = "Alarm editor", widthDp = 393, heightDp = 640)
+@Composable
+fun AlarmEditorPreview() = Frame {
+    val time = androidx.compose.material3.rememberTimePickerState(6, 30, true)
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
+        FitCard { AlarmEditor(time, 0b0011111) {} }
+    }
 }
 
 @Preview(name = "Watch to set up", widthDp = 393, heightDp = 800)
@@ -461,7 +601,7 @@ fun WatchSetUpPreview() = Frame {
 private val sampleMe = MeView(
     "sam", "home.example", 6000, 480, 181, 1992, LocalDate.of(1992, 8, 21), com.xern.xrnfit.data.Sex.MALE,
     weightGoal = 76.0, latestKg = 78.45, held = com.xern.xrnfit.data.Held(steps = 2400, sleep = 700, weight = 520, first = "2019-12-14", last = "2026-11-15"),
-    today = today,
+    today = today, update = com.xern.xrnfit.data.UpdateState.UpToDate,
 )
 
 @Preview(name = "Me", widthDp = 393, heightDp = 1100)
@@ -472,6 +612,10 @@ fun MePreview() = Frame { MeContent(sampleMe) }
 @Composable
 fun MeLightPreview() = Frame(dark = false) { MeContent(sampleMe) }
 
+@Preview(name = "Me update ready", widthDp = 393, heightDp = 1200)
+@Composable
+fun MeUpdatePreview() = Frame { MeContent(sampleMe.copy(update = com.xern.xrnfit.data.UpdateState.Ready("1.3.0"))) }
+
 @Preview(name = "Sign in", widthDp = 393, heightDp = 700)
 @Composable
-fun SignInPreview() = Frame { SignInScreen("https://home.example", "sam") { _, _, _ -> null } }
+fun SignInPreview() = Frame { SignInScreen("https://home.example", "sam") { _, _, _, _ -> null } }

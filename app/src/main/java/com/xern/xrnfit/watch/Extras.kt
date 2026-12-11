@@ -9,7 +9,6 @@
 package com.xern.xrnfit.watch
 
 import android.content.Context
-import android.util.AtomicFile
 import com.xern.xrnfit.data.docJson
 import com.xern.xrnfit.data.fileLock
 import com.xern.xrnfit.health.Reading
@@ -44,10 +43,13 @@ object Extras {
 @Serializable
 data class Queued(val id: String, val kind: String, val samples: List<List<Long>>)
 
-/** Stress records waiting for the hub; a record queued again replaces the waiting one. */
-class StressQueue(context: Context) {
-    private val path = File(context.filesDir, "stress.json")
-    private val file = AtomicFile(path)
+/**
+ * Stress records waiting for the hub; a record queued again replaces the waiting one. Written whole
+ * and atomically, as the scale's deletions are ([replaceWhole]).
+ */
+class StressQueue(private val path: File) {
+    constructor(context: Context) : this(File(context.filesDir, "stress.json"))
+
     private val list = ListSerializer(Queued.serializer())
     private val lock = fileLock(path)
 
@@ -56,21 +58,23 @@ class StressQueue(context: Context) {
     fun add(records: List<ReadingsUp>) {
         if (records.isEmpty()) return
         val ids = records.map { it.id }.toSet()
-        synchronized(lock) { write(read().filter { it.id !in ids } + records.map { r -> Queued(r.id, r.reading.kind, r.samples.map { listOf(it.first, it.second) }) }) }
+        synchronized(lock) { write(read().filter { it.id !in ids } + records.map(::queued)) }
     }
 
-    fun remove(ids: Set<String>) = synchronized(lock) { write(read().filter { it.id !in ids }) }
-
-    private fun read(): List<Queued> = runCatching { docJson.decodeFromString(list, file.readFully().decodeToString()) }.getOrDefault(emptyList())
-
-    private fun write(items: List<Queued>) {
-        val out = file.startWrite()
-        try {
-            out.write(docJson.encodeToString(list, items).toByteArray())
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
+    /**
+     * Takes [sent] off the queue, each only as it was sent. The watch's file for today comes again
+     * every round, so the same hour can be queued again, fuller, while an upload is on its way; that
+     * newer copy stays for the next upload.
+     */
+    fun removeSent(sent: List<ReadingsUp>) {
+        if (sent.isEmpty()) return
+        val gone = sent.map(::queued).toSet()
+        synchronized(lock) { write(read().filter { it !in gone }) }
     }
+
+    private fun queued(r: ReadingsUp) = Queued(r.id, r.reading.kind, r.samples.map { listOf(it.first, it.second) })
+
+    private fun read(): List<Queued> = runCatching { docJson.decodeFromString(list, path.readText()) }.getOrDefault(emptyList())
+
+    private fun write(items: List<Queued>) = replaceWhole(path, docJson.encodeToString(list, items).toByteArray())
 }

@@ -9,7 +9,10 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from datetime import datetime
+from io import StringIO
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import import_history as ih  # noqa: E402
@@ -117,6 +120,18 @@ class Exports(unittest.TestCase):
 
     def test_a_dry_run_sends_nothing(self):
         self.assertEqual(ih.main(["--hub", "https://hub.invalid/xrnhub", "--takeout", self.zip, "--renpho", self.csv, "--dry-run"]), 0)
+
+    def test_the_login_comes_from_the_keyrings_copy_by_default(self):
+        # The plain ~/.config/xrnhub/netrc was removed on 2026-11-26; the login keyring's copy in RAM
+        # is $XDG_RUNTIME_DIR/xrn-secret/hub.netrc. Without --netrc, a run looks there and, when
+        # it isn't written yet (the keyring still locked), says which file it wanted.
+        runtime = tempfile.mkdtemp(prefix="xrnfit-runtime-", dir=self.dir)
+        want = os.path.join(runtime, "xrn-secret", "hub.netrc")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}), redirect_stdout(StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                ih.main(["--hub", "https://hub.invalid/xrnhub", "--renpho", self.csv])
+        self.assertIn(want, str(stop.exception.code))
+        self.assertNotIn(".config/xrnhub", str(stop.exception.code))
 
 
 if __name__ == "__main__":

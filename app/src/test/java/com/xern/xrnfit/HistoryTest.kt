@@ -10,6 +10,11 @@ import com.xern.xrnfit.data.monthlyMeans
 import com.xern.xrnfit.data.monthsOf
 import com.xern.xrnfit.data.records
 import com.xern.xrnfit.data.SleepSession
+import com.xern.xrnfit.data.arcAt
+import com.xern.xrnfit.data.asleepIn
+import com.xern.xrnfit.data.bedtimeNightOf
+import com.xern.xrnfit.data.nightOf
+import com.xern.xrnfit.data.sleepDays
 import com.xern.xrnfit.data.sleepShares
 import com.xern.xrnfit.data.sleepSpans
 import com.xern.xrnfit.data.slotSpreads
@@ -36,7 +41,7 @@ class HistoryTest {
     private fun d(s: String) = LocalDate.parse(s)
 
     @Test fun readings_fall_in_half_hour_slots_with_their_low_mean_and_high() {
-        val slots = slotSpreads(listOf(at(0, 5) to 96.0, at(0, 25) to 98.0, at(13, 40) to 92.0, at(23, 59) to 97.0), midnight)
+        val slots = slotSpreads(listOf(at(0, 5) to 96.0, at(0, 25) to 98.0, at(13, 40) to 92.0, at(23, 59) to 97.0), day, zone)
         assertEquals(48, slots.size)
         assertEquals(Spread3(96.0, 97.0, 98.0), slots[0])
         assertEquals(Spread3(92.0, 92.0, 92.0), slots[27])
@@ -45,7 +50,7 @@ class HistoryTest {
     }
 
     @Test fun readings_before_midnight_or_after_the_day_are_left_out() {
-        val slots = slotSpreads(listOf(midnight - 60_000 to 50.0, midnight + 86_400_000L to 60.0), midnight)
+        val slots = slotSpreads(listOf(midnight - 60_000 to 50.0, midnight + 86_400_000L to 60.0), day, zone)
         assertEquals(48, slots.count { it == null })
     }
 
@@ -174,7 +179,7 @@ class HistoryTest {
             SleepSession(day.toString(), iso(1, 20), iso(6, 50), 330.0, "xrnfit-watch"),
             SleepSession(day.toString(), iso(11, 35), iso(12, 20), 45.0, "xrnfit-watch"),
         )
-        val shares = sleepShares(sleeps, midnight)
+        val shares = sleepShares(sleeps, day, zone)
         assertEquals(2, shares.size)
         assertEquals((1 * 60 + 20) / 1440f, shares[0].start, 1e-4f)
         assertEquals((6 * 60 + 50) / 1440f, shares[0].endInclusive, 1e-4f)
@@ -185,8 +190,63 @@ class HistoryTest {
     }
 
     @Test fun a_sleep_from_before_midnight_is_shaded_from_the_left_edge() {
-        val shares = sleepShares(listOf(SleepSession(day.toString(), day.minusDays(1).atTime(23, 30).atZone(zone).toOffsetDateTime().toString(), day.atTime(6, 0).atZone(zone).toOffsetDateTime().toString(), 390.0)), midnight)
+        val shares = sleepShares(listOf(SleepSession(day.toString(), day.minusDays(1).atTime(23, 30).atZone(zone).toOffsetDateTime().toString(), day.atTime(6, 0).atZone(zone).toOffsetDateTime().toString(), 390.0)), day, zone)
         assertEquals(0f, shares.single().start, 0f)
         assertEquals(0.25f, shares.single().endInclusive, 1e-4f)
+    }
+
+    @Test fun a_days_sleeps_go_together_and_its_time_asleep_is_all_of_them() {
+        // The Night tab stepped through each sleep on its own, so a nap after the night showed as a
+        // night of 45 minutes, and the night behind it. A day is now the night and its naps, the
+        // night the longest, and the day's figure both together.
+        fun iso(d: LocalDate, hh: Int, mm: Int) = d.atTime(hh, mm).atZone(zone).toOffsetDateTime().toString()
+        val before = day.minusDays(1)
+        val sessions = listOf(
+            SleepSession(before.toString(), iso(before, 0, 10), iso(before, 7, 0), 380.0),
+            SleepSession(day.toString(), iso(day, 13, 40), iso(day, 14, 25), 45.0),
+            SleepSession(day.toString(), iso(before, 23, 50), iso(day, 7, 10), 410.0),
+        )
+        val days = sleepDays(sessions)
+        assertEquals(2, days.size)
+        assertEquals(listOf(380.0), days[0].map { it.minutes })
+        assertEquals(listOf(410.0, 45.0), days[1].map { it.minutes }) // oldest first: the night, then the nap
+        assertEquals(410.0, nightOf(days[1])!!.minutes, 0.0)
+        assertEquals(455.0, asleepIn(days[1])!!, 0.0)
+        assertNull(nightOf(emptyList()))
+        assertNull(asleepIn(emptyList()))
+    }
+
+    @Test fun a_day_with_only_a_nap_has_no_night_for_the_bedtimes() {
+        fun iso(d: LocalDate, hh: Int, mm: Int) = d.atTime(hh, mm).atZone(zone).toOffsetDateTime().toString()
+        val before = day.minusDays(1)
+        val nap = SleepSession(day.toString(), iso(day, 14, 0), iso(day, 14, 50), 50.0)
+        // The watch was off at night: the nap is the day's longest, but no bedtime.
+        assertEquals(nap, nightOf(listOf(nap)))
+        assertNull(bedtimeNightOf(listOf(nap), zone))
+        // A short night is still a night by when it starts; a long day sleep by its length.
+        val short = SleepSession(day.toString(), iso(day, 2, 30), iso(day, 4, 40), 125.0)
+        assertEquals(short, bedtimeNightOf(listOf(short, nap), zone))
+        val late = SleepSession(day.toString(), iso(before, 22, 0), iso(before, 23, 30), 90.0)
+        assertEquals(late, bedtimeNightOf(listOf(late), zone))
+        val dayShift = SleepSession(day.toString(), iso(day, 9, 0), iso(day, 15, 0), 350.0)
+        assertEquals(dayShift, bedtimeNightOf(listOf(dayShift), zone))
+        assertNull(bedtimeNightOf(emptyList(), zone))
+    }
+
+    @Test fun a_tap_on_the_dial_finds_the_sleep_under_it() {
+        val night = (23 * 60 + 50) to (7 * 60 + 10) // across midnight
+        val nap = (13 * 60 + 40) to (14 * 60 + 25)
+        val arcs = listOf(night, nap)
+        assertEquals(0, arcAt(3 * 60, arcs, 30))
+        assertEquals(0, arcAt(23 * 60 + 55, arcs, 30))
+        assertEquals(1, arcAt(14 * 60, arcs, 30))
+        assertEquals(1, arcAt(13 * 60 + 15, arcs, 30)) // short of the nap, within the slack
+        assertEquals(0, arcAt(7 * 60 + 35, arcs, 30)) // past waking, within the slack
+        assertNull(arcAt(10 * 60, arcs, 30))
+        assertNull(arcAt(19 * 60, arcs, 30))
+        // Two sleeps close together: the one whose middle is nearer.
+        val close = listOf((12 * 60) to (12 * 60 + 30), (13 * 60) to (13 * 60 + 30))
+        assertEquals(0, arcAt(12 * 60 + 40, close, 30))
+        assertEquals(1, arcAt(12 * 60 + 50, close, 30))
     }
 }

@@ -4,6 +4,9 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import com.xern.xrnfit.data.Hub
 import com.xern.xrnfit.data.NotOwner
+import com.xern.xrnfit.data.NotReached
+import com.xern.xrnfit.data.checkDeviceLogin
+import com.xern.xrnfit.data.deviceLoginOf
 import com.xern.xrnfit.data.Refused
 import com.xern.xrnfit.data.SignedOut
 import com.xern.xrnfit.data.TooSoon
@@ -105,6 +108,44 @@ class HubTest {
         assertThrows(TooSoon::class.java) { Hub(address, "tok").post("api/health", "{}") }
         reply = { it.answer(500, "oops") }
         assertThrows(Refused::class.java) { Hub(address, "tok").get("api/v1/health") }
+    }
+
+    private val token = "xrndev_1a2b3c4d_" + "A".repeat(43)
+
+    @Test fun a_device_login_goes_as_a_bearer_token_instead_of_the_cookie() {
+        reply = { it.answer(200, "{}") }
+        Hub(address, cookie = "", token = token).post("api/health", "{}")
+        assertEquals("Bearer $token", header("Authorization"))
+        assertNull(header("Cookie"))
+        assertTrue(header("X-Xrn-Client")!!.isNotEmpty())
+    }
+
+    // A 403 to a device login means it was made for other services: not a wrong login, and not "owner only".
+    @Test fun a_device_login_that_doesnt_reach_the_hub_says_so() {
+        reply = { it.answer(403, "this device's login doesn't reach xrnhub") }
+        assertThrows(NotReached::class.java) { Hub(address, cookie = "", token = token).get("api/v1/health") }
+        assertThrows(NotReached::class.java) { checkDeviceLogin(address, token) }
+        reply = { it.answer(401, "") }
+        assertThrows(SignedOut::class.java) { Hub(address, cookie = "", token = token).post("api/health", "{}") }
+    }
+
+    @Test fun signing_in_with_a_device_login_asks_the_hub_with_it_and_makes_no_session() {
+        reply = { it.answer(200, "{}") }
+        checkDeviceLogin(address, token)
+        assertEquals("GET", seen.get()?.requestMethod)
+        assertEquals("/xrnhub/api/v1/health", seen.get()?.requestURI?.path)
+        assertEquals("Bearer $token", header("Authorization"))
+        reply = { it.answer(401, "") }
+        val wrong = assertThrows(WrongLogin::class.java) { checkDeviceLogin(address, token) }
+        assertEquals("Wrong device login", wrong.message)
+    }
+
+    @Test fun a_device_login_is_taken_only_in_its_own_shape() {
+        assertEquals(token, deviceLoginOf("  $token\n"))
+        assertNull(deviceLoginOf("open sesame"))
+        assertNull(deviceLoginOf("xrnhub_1a2b3c4d_" + "A".repeat(43))) // the hub's read-only API token
+        assertNull(deviceLoginOf("xrndev_1a2b3c4d_short"))
+        assertNull(deviceLoginOf(""))
     }
 
     @Test fun a_redirect_is_not_followed_with_the_session() {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,10 +27,14 @@ import com.xern.xrnfit.data.count
 import com.xern.xrnfit.data.datesFrom
 import com.xern.xrnfit.data.monthlyMeans
 import com.xern.xrnfit.data.records
+import com.xern.xrnfit.data.periodBackOf
 import com.xern.xrnfit.data.periodOf
+import com.xern.xrnfit.data.slotOf
 import com.xern.xrnfit.data.periodTitle
 import com.xern.xrnfit.data.stepBack
 import com.xern.xrnfit.data.stepTier
+import com.xern.xrnfit.data.tierTally
+import com.xern.xrnfit.data.toNextText
 import com.xern.xrnfit.data.yearSpans
 import java.time.LocalDate
 import java.time.YearMonth
@@ -84,7 +89,7 @@ fun AmountPage(amount: Amount, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf("week") }
     var back by rememberSaveable { mutableLongStateOf(0) }
     val goal = if (amount == Amount.STEPS) model.stepsGoal else null
-    TotalsTab(amount, tab, PERIOD_TABS, back, goal, { tab = it; back = 0 }, { back = stepBack(back, it) }, onBack)
+    TotalsTab(amount, tab, PERIOD_TABS, back, goal, { tab = it; back = 0 }, { back = stepBack(back, it) }, onBack) { back = it }
 }
 
 /** The Week, Month, Year or All tab of an amount's page, fetched and drawn. */
@@ -98,9 +103,18 @@ fun TotalsTab(
     onTab: (String) -> Unit,
     step: (Long) -> Unit,
     onBack: () -> Unit,
+    /** Sets how many periods back, for a date picked on the title. */
+    setBack: (Long) -> Unit,
 ) {
     val today = LocalDate.now()
-    var picked by remember(tab, back) { mutableStateOf<Int?>(null) }
+    // The day picked on the title, as an epoch day: its period is shown with it picked.
+    var focus by rememberSaveable(tab) { mutableStateOf<Long?>(null) }
+    val (from, to) = periodOf(tab, today, back)
+    var picked by remember(tab, back, focus) { mutableStateOf(focus?.let { slotOf(from, to, LocalDate.ofEpochDay(it), monthly = tab == "year") }) }
+    val jump: (LocalDate) -> Unit = { d ->
+        focus = d.toEpochDay()
+        setBack(periodBackOf(tab, today, d))
+    }
     if (tab == "all") {
         val now = rememberDoc<HealthNow>("api/v1/health")
         val first = now.value?.held?.first?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -112,12 +126,16 @@ fun TotalsTab(
             )
         }
     } else {
-        val (from, to) = periodOf(tab, today, back)
         val days = rememberDoc<DaysDoc>("api/v1/health/days?from=$from&to=${minOf(to, today)}")
+        // The period before, for its tiers in grey; only steps have tiers.
+        val (beforeFrom, beforeTo) = periodOf(tab, today, back + 1)
+        val before = if (goal != null && amount == Amount.STEPS) rememberDoc<DaysDoc>("api/v1/health/days?from=$beforeFrom&to=$beforeTo") else null
         CompositionLocalProvider(LocalPageProblem provides problemOf(days)) {
             TotalsContent(
                 amount, tab, tabs, from, to, today, days.value?.days.orEmpty(), goal, picked, { picked = it },
-                onTab, step, back > 0, days.loading, days::refresh, onBack,
+                onTab, step, back > 0, days.loading, { days.refresh(); before?.refresh() }, onBack,
+                jumpAt = focus?.let(LocalDate::ofEpochDay) ?: minOf(to, today), onJump = jump,
+                before = before?.value?.days, beforeFrom = beforeFrom, beforeTo = beforeTo,
             )
         }
     }
@@ -182,6 +200,12 @@ fun TotalsContent(
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
+    jumpAt: LocalDate? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
+    /** The period before's days, for its tiers in grey; null while not known (and on All). */
+    before: List<HealthDay>? = null,
+    beforeFrom: LocalDate? = null,
+    beforeTo: LocalDate? = null,
 ) {
     val color = amount.color()
     val byDate = days.associateBy { it.date }
@@ -222,11 +246,19 @@ fun TotalsContent(
                 if (tab == "all") {
                     Text(title, Modifier.fillMaxWidth().padding(vertical = 12.dp), style = Type.cardTitle, color = colors.text, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 } else {
-                    DayStepper(title, step, canForward)
+                    DayStepper(title, step, canForward, jumpAt, onJump)
                 }
                 if (pick != null) {
-                    val pickColor = if (amount == Amount.STEPS && goal != null) tierColor(stepTier(pick.value, goal)) else color
-                    Headline(pick.label, amount.text(pick.value), amount.unit ?: "steps", pickColor, picked = true, trailing = goal?.let { g -> pick.value?.let { ofGoal(it, g) } })
+                    val tiered = amount == Amount.STEPS && goal != null && pick.value != null
+                    val pickColor = if (tiered) tierInk(stepTier(pick.value, goal!!)) else color
+                    if (tiered) {
+                        Headline(
+                            pick.label, amount.text(pick.value), "steps", pickColor, picked = true,
+                            trailing = toNextText(pick.value, goal!!), badge = { Medal(stepTier(pick.value, goal), Modifier.size(18.dp)) },
+                        )
+                    } else {
+                        Headline(pick.label, amount.text(pick.value), amount.unit ?: "steps", pickColor, picked = true, trailing = goal?.let { g -> pick.value?.let { ofGoal(it, g) } })
+                    }
                 } else {
                     Headline("Daily average", amount.text(rec.average), amount.unit ?: "steps", color, trailing = "${amount.text(rec.total)} in all")
                 }
@@ -241,17 +273,31 @@ fun TotalsContent(
                 )
                 when (tab) {
                     "week", "month" -> DayAxis(from, to, today, Modifier.bleed(CHART_BLEED))
-                    else -> SlotAxis(labels, nowSlot, Modifier.bleed(CHART_BLEED))
+                    else -> SlotAxis(labels, Modifier.bleed(CHART_BLEED), nowSlot)
                 }
+            }
+        }
+        if (amount == Amount.STEPS && goal != null) {
+            val beforeTally = if (before != null && beforeFrom != null && beforeTo != null) {
+                val byBefore = before.associateBy { it.date }
+                tierTally(datesFrom(beforeFrom, beforeTo).map { it to byBefore[it.toString()]?.let(amount::of) }, goal)
+            } else {
+                null
+            }
+            item {
+                TierCard(
+                    tierTally(shown, goal), goal, beforeTally,
+                    if (beforeFrom != null && beforeTo != null) periodTitle(tab, beforeFrom, beforeTo, today) else null,
+                )
             }
         }
         item {
             FactGrid(
                 listOfNotNull(
-                    goal?.let { Triple("${rec.onGoal}/${rec.counted}", "days on goal", color) },
-                    Triple(amount.text(rec.best?.second), rec.best?.let { "best · ${it.first.format(SHORT_DAY)}" } ?: "best day", null),
+                    Triple(amount.text(rec.best?.second), rec.best?.let { "best · ${it.first.format(SHORT_DAY)}" } ?: "best day", goal?.let { g -> rec.best?.let { inkOf(tierColor(stepTier(it.second, g))) } }),
                     goal?.let { Triple("${rec.longestRun}", "longest run on goal", null) },
-                    Triple("${rec.counted}", "days measured", null),
+                    // With tiers, the tier counts add up to the days measured.
+                    if (goal == null) Triple("${rec.counted}", "days measured", null) else null,
                 ),
             )
         }

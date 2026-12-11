@@ -8,9 +8,15 @@
          reconnects after one. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The hourly watch round, which an alarm wakes the phone for, keeps it awake until it's done. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Updates from the hub: a checked APK goes to Android's installer on a tap in Me, so a
+         release needs no cable (data/Updates.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Health Connect: reading the five kinds the hub takes; writing the scale's weighings and
-         the watch's steps, heart rate and sleep. -->
+    <!-- Health Connect: reading the eight kinds the hub takes (steps, heart rate, resting heart
+         rate, sleep, weight, blood oxygen, distance, active energy); writing the scale's weighings
+         and the watch's records. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
@@ -49,8 +55,6 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <queries>
-        <!-- Asking Gadgetbridge whether it's installed, to offer "Sync watch now". -->
-        <package android:name="nodomain.freeyourgadget.gadgetbridge" />
         <!-- App names for the watch's notifications, without asking to see every package. -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -136,6 +140,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- What Android's installer says of an update. Not exported: only the installer, through
+             the app's own PendingIntent, reaches it. -->
+        <receiver
+            android:name=".data.UpdateResultReceiver"
+            android:exported="false" />
 
         <!-- "Save" and "Not me" on a weighing far from the last one. Not exported: no other app
              can save a weighing as the owner's. -->

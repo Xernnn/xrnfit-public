@@ -50,6 +50,8 @@ import androidx.health.connect.client.PermissionController
 import com.xern.xrnfit.data.ago
 import com.xern.xrnfit.data.clock
 import com.xern.xrnfit.data.count
+import com.xern.xrnfit.data.BatterySaver
+import com.xern.xrnfit.data.OemAutostart
 import com.xern.xrnfit.health.HealthData
 import com.xern.xrnfit.scale.Pairing
 import com.xern.xrnfit.scale.ScalePrefs
@@ -100,6 +102,10 @@ data class DevicesView(
     val pairing: String? = null,
     /** Records sent to the hub today, by kind. */
     val sentToday: Map<String, Int> = emptyMap(),
+    /** HyperOS's Autostart is off. */
+    val autostartOff: Boolean = false,
+    /** Android saves battery on xrnfit: HyperOS's battery saver isn't on "No restrictions". */
+    val batteryRestricted: Boolean = false,
 )
 
 @Composable
@@ -150,6 +156,8 @@ fun DevicesTab(openWatch: () -> Unit = {}, openHub: () -> Unit = {}, weighIn: ((
         problem = model.uploadNote?.takeUnless(Uploader::fine),
         pairing = pairing,
         sentToday = remember(model.uploads, model.uploading) { Uploader(context).sentToday() },
+        autostartOff = model.autostartOff,
+        batteryRestricted = model.batteryRestricted,
     )
     DevicesContent(
         view,
@@ -158,6 +166,8 @@ fun DevicesTab(openWatch: () -> Unit = {}, openHub: () -> Unit = {}, weighIn: ((
         forgetScale = model::forgetScale,
         allowHealth = askHealth,
         openHealthConnect = { runCatching { context.startActivity(HealthConnectClient.getHealthConnectManageDataIntent(context)) } },
+        openAutostart = { runCatching { OemAutostart.open(context) } },
+        openBatterySaver = { runCatching { BatterySaver.open(context) } },
         onRefresh = {
             model.syncWatch()
             model.uploadNow()
@@ -175,6 +185,8 @@ fun DevicesContent(
     forgetScale: () -> Unit = {},
     allowHealth: () -> Unit = {},
     openHealthConnect: () -> Unit = {},
+    openAutostart: () -> Unit = {},
+    openBatterySaver: () -> Unit = {},
     onRefresh: () -> Unit = {},
     openWatch: () -> Unit = {},
     openHub: () -> Unit = {},
@@ -191,6 +203,16 @@ fun DevicesContent(
                         if (v.healthOk) SmallAction("Open", onClick = openHealthConnect) else SmallAction("Allow", onClick = allowHealth)
                     } else {
                         Text("—", style = Type.label, color = colors.muted)
+                    }
+                }
+                if (v.autostartOff) {
+                    SettingRow("Autostart", leading = { StatusDot(ok = false, warn = true) }) {
+                        SmallAction("Allow", onClick = openAutostart)
+                    }
+                }
+                if (v.batteryRestricted) {
+                    SettingRow("Battery saver", leading = { StatusDot(ok = false, warn = true) }) {
+                        SmallAction("Allow", onClick = openBatterySaver)
                     }
                 }
             }

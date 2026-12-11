@@ -51,10 +51,17 @@ data class Palette(
     val energy: Color,
     val spo2: Color,
     val stress: Color,
-    /** A day's steps past the goal, one and a half times it, and twice it ([StepTier]). */
+    /** A day's steps past the goal, one and a half times it, twice it, and two and a half times it ([StepTier]). */
     val bronze: Color,
     val silver: Color,
     val gold: Color,
+    val diamond: Color,
+    /** Three times the goal: glossy black ([master]) with a [masterSheen] across it, a [masterRim] round it, white sparks on it. */
+    val master: Color,
+    val masterSheen: Color,
+    val masterRim: Color,
+    /** A master figure or tick, readable on the page: white on dark, black on light. */
+    val masterInk: Color,
 )
 
 private val Dark = Palette(
@@ -85,6 +92,11 @@ private val Dark = Palette(
     bronze = Color(0xFFD9895A),
     silver = Color(0xFFD5DCE6),
     gold = Color(0xFFF7C843),
+    diamond = Color(0xFF7FE9FF),
+    master = Color(0xFF040406),
+    masterSheen = Color(0xFF5C5C6B),
+    masterRim = Color(0xFF9A9AAA),
+    masterInk = Color(0xFFFFFFFF),
 )
 
 private val Light = Palette(
@@ -115,6 +127,11 @@ private val Light = Palette(
     bronze = Color(0xFFAD5F2D),
     silver = Color(0xFF7C8796),
     gold = Color(0xFFC08F00),
+    diamond = Color(0xFF0597B5),
+    master = Color(0xFF050507),
+    masterSheen = Color(0xFF6A6A78),
+    masterRim = Color(0xFF050507),
+    masterInk = Color(0xFF050507),
 )
 
 val LocalPalette = staticCompositionLocalOf { Dark }
@@ -124,7 +141,13 @@ val colors: Palette
     @ReadOnlyComposable
     get() = LocalPalette.current
 
-/** A day's steps colour: blue short of the goal, then bronze, silver and gold. */
+/** A tier's name: "Gold", "Diamond", "Master". */
+fun tierName(tier: StepTier): String = tier.name.lowercase().replaceFirstChar { it.uppercase() }
+
+/**
+ * A day's steps colour: blue short of the goal, then bronze, silver, gold, diamond and master's
+ * black. Charts draw a bar or ring in [Palette.master] glossy ([masterBar], [masterArc]); text takes [tierInk].
+ */
 @Composable
 @ReadOnlyComposable
 fun tierColor(tier: StepTier): Color = when (tier) {
@@ -132,7 +155,19 @@ fun tierColor(tier: StepTier): Color = when (tier) {
     StepTier.BRONZE -> colors.bronze
     StepTier.SILVER -> colors.silver
     StepTier.GOLD -> colors.gold
+    StepTier.DIAMOND -> colors.diamond
+    StepTier.MASTER -> colors.master
 }
+
+/** A tier's colour for a figure or a tick: [tierColor], but master's in [Palette.masterInk] so it reads on a dark page. */
+@Composable
+@ReadOnlyComposable
+fun tierInk(tier: StepTier): Color = if (tier == StepTier.MASTER) colors.masterInk else tierColor(tier)
+
+/** The ink for a colour that may be master's black: a figure, tick or line drawn in it. */
+@Composable
+@ReadOnlyComposable
+fun inkOf(color: Color): Color = if (color == colors.master) colors.masterInk else color
 
 /** A stage's colour, by the hub's name for it. */
 @Composable

@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.xern.xrnfit.scale.deletionOf
 import com.xern.xrnfit.data.BODY_TYPES
 import com.xern.xrnfit.data.Band
 import com.xern.xrnfit.data.BmiBand
@@ -72,6 +75,8 @@ import com.xern.xrnfit.data.weeksToGoal
 import com.xern.xrnfit.data.weighedWhen
 import com.xern.xrnfit.data.weightTrend
 import com.xern.xrnfit.data.windowOf
+import com.xern.xrnfit.data.windowBackOf
+import com.xern.xrnfit.data.nearestIndex
 import com.xern.xrnfit.data.windowTitle
 import com.xern.xrnfit.data.whenOf
 import java.time.LocalDate
@@ -88,7 +93,17 @@ private val DAY_NAME = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
  * The stretch a weight or body-fat chart shows: its tab, its days (the last 7, 30, 90 or 365 to
  * today, or a whole window further back; All from the first weighing), and how many windows back.
  */
-data class WeighRange(val range: String, val from: LocalDate, val to: LocalDate, val today: LocalDate, val back: Long = 0) {
+data class WeighRange(
+    val range: String,
+    val from: LocalDate,
+    val to: LocalDate,
+    val today: LocalDate,
+    val back: Long = 0,
+    /** A day picked on the title: its weighing, or the nearest, is shown picked. */
+    val focus: LocalDate? = null,
+    /** Goes to the window holding a picked day; null for no picker (All). */
+    val jump: ((LocalDate) -> Unit)? = null,
+) {
     val title: String get() = windowTitle(from, to, today)
 }
 
@@ -98,21 +113,33 @@ fun WeightPage(focus: Metric, onBack: () -> Unit, weighIn: (() -> Unit)?) {
     val model = LocalModel.current ?: return
     var range by rememberSaveable { mutableStateOf("quarter") }
     var back by rememberSaveable { mutableLongStateOf(0) }
+    var picked by rememberSaveable { mutableStateOf<Long?>(null) } // epoch day picked on the title
     val today = LocalDate.now()
     val recent = rememberDoc<WeightDoc>("api/v1/health/weight?from=${today.minusDays(120)}&to=$today")
     val period = if (range == "all") null else windowOf(range, today, back)
     val shown = rememberDoc<WeightDoc>("api/v1/health/weight?from=${period?.first ?: "2000-01-01"}&to=${period?.second ?: today}")
-    val weighings = shown.value?.weighings.orEmpty()
+    // Deleted here, and gone from the page before the hub has heard.
+    var deleted by remember { mutableStateOf(emptySet<String?>()) }
+    val weighings = shown.value?.weighings.orEmpty().filter { it.id == null || it.id !in deleted }
+    val recentShown = recent.value?.weighings.orEmpty().filter { it.id == null || it.id !in deleted }
+    val delete: (Weighing) -> Unit = { w ->
+        model.deleteWeighing(w, recentShown)
+        deleted = deleted + w.id
+    }
     val first = remember(weighings) { lastEachDay(weighings).firstOrNull()?.first }
-    val r = WeighRange(range, period?.first ?: first ?: today.minusDays(29), period?.second ?: today, today, back)
-    val onRange: (String) -> Unit = { range = it; back = 0 }
-    val step: (Long) -> Unit = { back = stepBack(back, it) }
+    val r = WeighRange(
+        range, period?.first ?: first ?: today.minusDays(29), period?.second ?: today, today, back,
+        focus = picked?.let(LocalDate::ofEpochDay),
+        jump = { d -> picked = d.toEpochDay(); back = windowBackOf(range, today, d) },
+    )
+    val onRange: (String) -> Unit = { range = it; back = 0; picked = null }
+    val step: (Long) -> Unit = { back = stepBack(back, it); picked = null }
     val refresh = { recent.refresh(); shown.refresh() }
     CompositionLocalProvider(LocalPageProblem provides problemOf(recent, shown)) {
         if (focus == Metric.FAT) {
-            BodyFatContent(recent.value?.weighings.orEmpty(), weighings, r, onRange, step, model.person, recent.loading || shown.loading, refresh, onBack, weighIn)
+            BodyFatContent(recentShown, weighings, r, onRange, step, model.person, recent.loading || shown.loading, refresh, onBack, weighIn)
         } else {
-            WeightContent(recent.value?.weighings.orEmpty(), weighings, r, onRange, step, model.person, model.weightGoalKg, recent.loading || shown.loading, refresh, onBack, weighIn)
+            WeightContent(recentShown, weighings, r, onRange, step, model.person, model.weightGoalKg, recent.loading || shown.loading, refresh, onBack, weighIn, delete = delete)
         }
     }
 }
@@ -125,7 +152,7 @@ private fun RangeHead(r: WeighRange, onRange: (String) -> Unit, step: (Long) -> 
     if (r.range == "all") {
         Text(r.title, Modifier.fillMaxWidth().padding(vertical = 12.dp), style = Type.cardTitle, color = colors.text, textAlign = TextAlign.Center)
     } else {
-        DayStepper(r.title, step, r.back > 0)
+        DayStepper(r.title, step, r.back > 0, r.focus ?: r.to, r.jump)
     }
 }
 
@@ -143,6 +170,7 @@ fun WeightContent(
     onBack: () -> Unit = {},
     weighIn: (() -> Unit)? = null,
     initialPick: Int? = null,
+    delete: ((Weighing) -> Unit)? = null,
 ) {
     var listOpen by rememberSaveable { mutableStateOf(false) }
     val recentDays = remember(recent) { lastEachDay(recent) }
@@ -157,7 +185,7 @@ fun WeightContent(
         }
         item { GoalCard(latest, kgDays, goalKg, sinceLast, r.today) }
         item { WeightChart(shown, r, onRange, step, goalKg, initialPick, listOpen) { listOpen = !listOpen } }
-        if (listOpen) item { WeighingList(shown, person) }
+        if (listOpen) item { WeighingList(shown, person, delete) }
         item { WeightFigures(kgDays, shown, goalKg, latest?.kg) }
         if (person != null && latest != null) bmi(latest.kg, person.heightCm)?.let { b -> item { BmiCard(b) } }
     }
@@ -179,7 +207,7 @@ private fun GoalCard(latest: Weighing?, kgDays: List<Pair<LocalDate, Double>>, g
         Box(Modifier.fillMaxWidth().height(196.dp), Alignment.Center) {
             GoalGauge(fraction, colors.weight, Modifier.size(196.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ValueUnit(latest?.let { String.format(Locale.ENGLISH, "%.2f", it.kg) } ?: DASH, "kg", colors.text, Type.hero)
+                ValueUnit(latest?.let { String.format(Locale.ENGLISH, "%.2f", it.kg) } ?: DASH, "kg", color = colors.text, style = Type.hero)
                 Text(latest?.let { w -> epochOf(w.at)?.let { weighedWhen(it, today) } } ?: DASH, style = Type.small, color = colors.muted)
                 if (goal != null) Text("Goal ${String.format(Locale.ENGLISH, "%.1f", goal)}", Modifier.padding(top = 2.dp), style = Type.label, color = colors.weight)
             }
@@ -215,7 +243,7 @@ private fun WeightChart(
 ) {
     val daily = remember(shown) { lastEachDay(shown) }
     val points = daily.map { (d, w) -> d to w.kg }
-    var picked by remember(r.range, r.from) { mutableStateOf(initialPick) }
+    var picked by remember(r.range, r.from, r.focus, daily.isEmpty()) { mutableStateOf(r.focus?.let { f -> nearestIndex(daily.map { it.first }, f) } ?: initialPick) }
     FitCard(padding = 16.dp) {
         RangeHead(r, onRange, step)
         val p = picked?.let { i -> daily.getOrNull(i)?.let { i to it } }
@@ -416,7 +444,7 @@ private fun FatHead(recent: List<Weighing>, person: Person?, today: LocalDate) {
     val (low, high) = fatEdges(person?.sex ?: Sex.MALE)
     FitCard(tint = colors.awake) {
         Row(verticalAlignment = Alignment.Bottom) {
-            ValueUnit(fat?.let { String.format(Locale.ENGLISH, "%.1f", it) } ?: DASH, "%", colors.text, Type.hero, Modifier.weight(1f))
+            ValueUnit(fat?.let { String.format(Locale.ENGLISH, "%.1f", it) } ?: DASH, "%", Modifier.weight(1f), colors.text, Type.hero)
             if (band != null) Box(Modifier.padding(bottom = 12.dp)) { Pill(band.label, bandColor(band)) }
         }
         Text(last?.let { weighedWhen(it.first, today) } ?: DASH, style = Type.small, color = colors.muted)
@@ -443,7 +471,7 @@ private fun FatHead(recent: List<Weighing>, person: Person?, today: LocalDate) {
 @Composable
 private fun FatChart(comp: List<Pair<LocalDate, Pair<Weighing, Composition>>>, person: Person?, r: WeighRange, onRange: (String) -> Unit, step: (Long) -> Unit, initialPick: Int?) {
     val points = comp.map { (d, wc) -> d to wc.second.fatPercent }
-    var picked by remember(r.range, r.from) { mutableStateOf(initialPick) }
+    var picked by remember(r.range, r.from, r.focus, comp.isEmpty()) { mutableStateOf(r.focus?.let { f -> nearestIndex(comp.map { it.first }, f) } ?: initialPick) }
     val (low, high) = fatEdges(person?.sex ?: Sex.MALE)
     val bands = if (person == null) emptyList() else listOf(
         ChartBand(0.0, low, colors.rem, "Low"),
@@ -500,7 +528,7 @@ private fun MassCard(comp: List<Pair<LocalDate, Pair<Weighing, Composition>>>, r
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Key(tint, name)
                 Spacer(Modifier.weight(1f))
-                ValueUnit(kg(pts.getOrNull(i)?.second), "kg", colors.text, Type.number)
+                ValueUnit(kg(pts.getOrNull(i)?.second), "kg", color = colors.text, style = Type.number)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     if (pts.size >= 2) signedTenth(pts.last().second - pts.first().second) else DASH,
@@ -548,7 +576,7 @@ private fun MeasureTile(m: Measure, r: WeighRange, open: Boolean, modifier: Modi
             .clickable(onClick = onClick).padding(12.dp).heightIn(min = 64.dp),
     ) {
         Text(m.name, style = Type.small, color = colors.muted, maxLines = 1)
-        ValueUnit(m.value, m.unit.ifEmpty { null }, colors.text, Type.cardTitle)
+        ValueUnit(m.value, m.unit.ifEmpty { null }, color = colors.text, style = Type.cardTitle)
         if (m.band != null) {
             Spacer(Modifier.height(4.dp))
             Pill(if (m.name == "Met. age" && m.band == Band.STANDARD) "Younger" else m.band.label, tint)
@@ -634,16 +662,30 @@ private fun AllMeasures(b: Composition, p: Person?) {
 }
 
 @Composable
-private fun WeighingList(shown: List<Weighing>, person: Person?) {
+private fun WeighingList(shown: List<Weighing>, person: Person?, delete: ((Weighing) -> Unit)? = null) {
     val ordered = shown.sortedByDescending { epochOf(it.at) ?: 0 }
+    var asking by remember { mutableStateOf<Weighing?>(null) }
     RowsCard {
         ordered.take(60).forEachIndexed { i, w ->
             if (i > 0) RowDivider()
             val fat = fatOf(w, person)
-            SettingRow(whenOf(w.at), fat?.let { String.format(Locale.ENGLISH, "%.1f%%", it) }) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("${kg2(w.kg)} kg", style = Type.number, color = colors.text)
-                    Text(signedKg(ordered.getOrNull(i + 1)?.let { w.kg - it.kg }), style = Type.small, color = colors.muted)
+            // A tap offers Delete, for a weighing the hub can name (a guest's that was saved as the owner's).
+            val canDelete = delete != null && deletionOf(w) != null
+            SettingRow(whenOf(w.at), fat?.let { String.format(Locale.ENGLISH, "%.1f%%", it) }, onClick = if (canDelete) ({ asking = w }) else null) {
+                Box {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("${kg2(w.kg)} kg", style = Type.number, color = colors.text)
+                        Text(signedKg(ordered.getOrNull(i + 1)?.let { w.kg - it.kg }), style = Type.small, color = colors.muted)
+                    }
+                    DropdownMenu(asking == w, { asking = null }, containerColor = colors.card2) {
+                        DropdownMenuItem(
+                            text = { Text("Delete", style = Type.body, color = colors.bad) },
+                            onClick = {
+                                asking = null
+                                delete?.invoke(w)
+                            },
+                        )
+                    }
                 }
             }
         }

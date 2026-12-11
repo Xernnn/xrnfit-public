@@ -8,6 +8,7 @@
  */
 package com.xern.xrnfit.watch
 
+import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
@@ -44,7 +45,7 @@ data class NoteFacts(
     val whenMs: Long,
     val lastWhenMs: Long?,
     val hasText: Boolean,
-    /** Switched off for this app on the Watch page. */
+    /** Switched off for this app on the Watch page, or not switched on while only picked apps go ([AppSwitches.on]). */
     val muted: Boolean = false,
 )
 
@@ -55,24 +56,90 @@ fun worthSending(f: NoteFacts): Boolean =
     !f.own && !f.muted && f.packageName !in SKIPPED && !f.ongoing && !f.groupSummary && !f.localOnly && !f.media && !f.screenOn &&
         f.importance >= NotificationManager.IMPORTANCE_DEFAULT && f.hasText && (f.lastWhenMs == null || f.whenMs > f.lastWhenMs)
 
+/**
+ * The Watch page's switches for apps: [muted] switched off, [picked] switched on. Every app goes to
+ * the watch until switched off; with [pickedOnly] ("Only apps I pick") only the ones switched on go.
+ */
+data class AppSwitches(val muted: Set<String> = emptySet(), val picked: Set<String> = emptySet(), val pickedOnly: Boolean = false) {
+    /** Whether [pkg]'s notifications go to the watch. */
+    fun on(pkg: String): Boolean = if (pickedOnly) pkg in picked else pkg !in muted
+
+    /** [pkg] switched [on] on the Watch page. */
+    fun set(pkg: String, on: Boolean): AppSwitches =
+        if (on) copy(muted = muted - pkg, picked = picked + pkg) else copy(muted = muted + pkg, picked = picked - pkg)
+
+    /** "Only apps I pick" switched to [only]: every app in [listed] keeps the switch it showed, and only a new app's changes. */
+    fun pickedOnly(only: Boolean, listed: Collection<String>): AppSwitches =
+        if (only == pickedOnly) this else listed.fold(this) { s, pkg -> s.set(pkg, on(pkg)) }.copy(pickedOnly = only)
+
+    /** The apps whose switch isn't what a new app gets: listed on the Watch page even when they haven't notified lately. */
+    val apart: Set<String> get() = if (pickedOnly) picked else muted
+}
+
+/**
+ * A notification kept off the watch only because its app isn't picked: the app goes on the Watch
+ * page's list, so it can be switched on. The phone being in hand doesn't matter for that.
+ */
+fun waitsForPick(f: NoteFacts, switches: AppSwitches): Boolean =
+    switches.pickedOnly && !switches.on(f.packageName) && worthSending(f.copy(muted = false, screenOn = false))
+
 /** The watch's timestamp format: local time, yyyyMMdd'T'HHmmss. */
 fun watchTime(ms: Long): String = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.ROOT).format(Date(ms))
+
+/**
+ * How "Open on phone" lends xrnfit's right to start activities from the background (a companion
+ * app's) to the notification's PendingIntent. Android 16 split the old ALLOWED in two:
+ * ALLOW_IF_VISIBLE, which never applies here because xrnfit isn't on screen when the watch asks,
+ * and ALLOW_ALWAYS, the mode meant for companion apps answering their device. 14 and 15 know only
+ * ALLOWED.
+ */
+@SuppressLint("InlinedApi") // an int the compiler copies in, asked for only from 36
+fun openOnPhoneStartMode(sdk: Int): Int =
+    if (sdk >= 36) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+    else @Suppress("DEPRECATION") ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
 
 /** Control characters make the watch show boxes; Gadgetbridge strips them too. */
 fun clean(text: CharSequence?): String = text?.toString()?.filter { it == '\n' || !it.isISOControl() }?.trim().orEmpty()
 
-class WatchNotifications : NotificationListenerService() {
-    /** What a notification on the watch needs later: its key to dismiss it, and what tapping it does. */
-    private class OnWatch(val key: String, val open: PendingIntent?)
+/**
+ * The phone's notifications on the watch, by the number the watch knows each by: its key, to take it
+ * back, and what tapping it on the phone does ([T], a PendingIntent). Bounded: the oldest are
+ * forgotten, though a key keeps its number until the phone removes it. The listener changes this on
+ * the main thread and the watch's link on its own, so every change holds one lock.
+ */
+internal class OnWatch<T>(private val nextId: () -> Int, private val max: Int = 128) {
+    private class Note<T>(val key: String, val open: T?)
 
-    /**
-     * Notifications on the watch now, by the id it knows them by. Bounded: the oldest are forgotten.
-     * Not the whole StatusBarNotification, whose extras can hold large icons and pictures.
-     */
-    private val sent = object : LinkedHashMap<Int, OnWatch>(64, 0.75f, false) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, OnWatch>?) = size > 128
+    /** Not the whole StatusBarNotification, whose extras can hold large icons and pictures. */
+    private val byId = object : LinkedHashMap<Int, Note<T>>(64, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Note<T>>?) = size > max
     }
     private val idByKey = HashMap<String, Int>()
+
+    /** A notification going to the watch: the number it went with before, or a new one. */
+    @Synchronized
+    fun sent(key: String, open: T?): Int {
+        val id = idByKey[key] ?: nextId().also { idByKey[key] = it }
+        byId[id] = Note(key, open)
+        return id
+    }
+
+    /** Removed on the phone: the number to take off the watch, or null when it never went there. */
+    @Synchronized
+    fun removedOnPhone(key: String): Int? = idByKey.remove(key)?.also { byId.remove(it) }
+
+    /** Dismissed on the watch: the key to cancel on the phone, or null when it's forgotten. */
+    @Synchronized
+    fun dismissedOnWatch(id: Int): String? = byId.remove(id)?.key?.also { idByKey.remove(it) }
+
+    /** What tapping notification [id] on the phone does. */
+    @Synchronized
+    fun opener(id: Int): T? = byId[id]?.open
+}
+
+class WatchNotifications : NotificationListenerService() {
+    /** On the main thread when posted or removed, on the watch link's when dismissed there. */
+    private val onWatch = OnWatch<PendingIntent>({ nextId.incrementAndGet() })
 
     /** The apps whose notifications went to the watch lately: it asks for icons by package, sometimes cut short. */
     private val recentPackages = ArrayDeque<String>()
@@ -95,7 +162,8 @@ class WatchNotifications : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!WatchPrefs(this).notifications || WatchState.flow.value.status != WatchNow.Status.CONNECTED) {
+        val prefs = WatchPrefs(this)
+        if (!prefs.notifications || WatchState.flow.value.status != WatchNow.Status.CONNECTED) {
             Log.d(TAG, "not for the watch: ${sbn.packageName} (switched off or not connected)")
             return
         }
@@ -103,6 +171,7 @@ class WatchNotifications : NotificationListenerService() {
         val extras = n.extras
         val title = clean(extras.getCharSequence(Notification.EXTRA_TITLE))
         val body = clean(extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+        val switches = prefs.switches
         val ranking = Ranking()
         val importance = if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT
         val facts = NoteFacts(
@@ -117,9 +186,10 @@ class WatchNotifications : NotificationListenerService() {
             whenMs = n.`when`,
             lastWhenMs = lastWhen[sbn.packageName],
             hasText = title.isNotEmpty() || body.isNotEmpty(),
-            muted = sbn.packageName in WatchPrefs(this).mutedApps,
+            muted = !switches.on(sbn.packageName),
         )
         if (!worthSending(facts)) {
+            if (waitsForPick(facts, switches)) runCatching { disk.execute { runCatching { WatchPrefs(this).sawUnpicked(sbn.packageName) } } }
             // Ongoing ones update every second (a VPN's, music's): not worth a line each.
             if (!facts.ongoing) Log.d(TAG, "not for the watch: ${sbn.packageName} $facts")
             return
@@ -130,8 +200,7 @@ class WatchNotifications : NotificationListenerService() {
             recentPackages.addFirst(sbn.packageName)
             while (recentPackages.size > 32) recentPackages.removeLast()
         }
-        val id = idByKey[sbn.key] ?: nextId.incrementAndGet().also { idByKey[sbn.key] = it }
-        synchronized(sent) { sent[id] = OnWatch(sbn.key, n.contentIntent) }
+        val id = onWatch.sent(sbn.key, n.contentIntent)
         val app = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrNull()
         WatchBus.post(
             ToWatch.Notify(
@@ -158,8 +227,7 @@ class WatchNotifications : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        val id = idByKey.remove(sbn.key) ?: return
-        synchronized(sent) { sent.remove(id) }
+        val id = onWatch.removedOnPhone(sbn.key) ?: return
         WatchBus.post(ToWatch.Dismiss(id, sbn.packageName, sbn.key))
     }
 
@@ -172,22 +240,16 @@ class WatchNotifications : NotificationListenerService() {
 
     /** Dismissed on the watch: dismiss it on the phone too. */
     fun dismissedOnWatch(id: Int) {
-        val note = synchronized(sent) { sent.remove(id) } ?: return
-        idByKey.remove(note.key)
-        runCatching { cancelNotification(note.key) }
+        val key = onWatch.dismissedOnWatch(id) ?: return
+        runCatching { cancelNotification(key) }
     }
 
     /** "Open on phone" on the watch: what tapping it on the phone does. */
     fun openedOnWatch(id: Int) {
-        val intent = synchronized(sent) { sent[id] }?.open ?: return
+        val intent = onWatch.opener(id) ?: return
         try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                val options = ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                intent.send(this, 0, null, null, null, null, options.toBundle())
-            } else {
-                intent.send()
-            }
+            val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(openOnPhoneStartMode(Build.VERSION.SDK_INT))
+            intent.send(this, 0, null, null, null, null, options.toBundle())
         } catch (e: PendingIntent.CanceledException) {
             Log.i(TAG, "the notification's app took it back")
         }

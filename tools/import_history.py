@@ -13,7 +13,8 @@
 
 Each record keeps the same id however often this runs, so running it again changes nothing. The hub
 counts one source per day, so imported days never add to what the watch sends. Sign-in comes from a
-netrc file (default ~/.config/xrnhub/netrc). The address is passed in, never written here.
+netrc file (default: the login keyring's copy in RAM, $XDG_RUNTIME_DIR/xrn-secret/hub.netrc). The
+address is passed in, never written here.
 
 Standard library only.
 """
@@ -261,12 +262,19 @@ def summary(source, records):
     return "\n".join(lines)
 
 
+def default_netrc():
+    """The sync login as the laptop keeps it: the login keyring's copy in RAM, which
+    xrn-secret-runtime writes at login ($XDG_RUNTIME_DIR/xrn-secret/hub.netrc)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime, "xrn-secret", "hub.netrc")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--hub", required=True, help="the hub's address, ending in /xrnhub")
     ap.add_argument("--takeout", help="Google Takeout zip (or unpacked folder) with Fit in it")
     ap.add_argument("--renpho", help="Renpho's CSV export")
-    ap.add_argument("--netrc", default=os.path.expanduser("~/.config/xrnhub/netrc"))
+    ap.add_argument("--netrc", default=default_netrc(), help="the sync login (default: the keyring's copy in RAM)")
     ap.add_argument("--dry-run", action="store_true", help="count what would be sent, send nothing")
     ap.add_argument("--forget-merged", action="store_true", help="remove hours a run with the merged step series left behind")
     a = ap.parse_args(argv)
@@ -286,6 +294,8 @@ def main(argv=None):
         print("dry run: nothing sent")
         return 0
     host = urlparse(a.hub).hostname
+    if not os.path.exists(a.netrc):
+        raise SystemExit(f"no login file at {a.netrc}: unlock the login keyring, or pass --netrc")
     auth = netrc.netrc(a.netrc).authenticators(host)
     if not auth:
         raise SystemExit(f"no login for {host} in {a.netrc}")

@@ -92,6 +92,8 @@ fun <T : Any> rememberDocOf(path: String, serializer: KSerializer<T>, everyMs: L
     val doc = remember(path) { Doc<T>(model.cached(path)) }
     LaunchedEffect(path, doc.asks, everyMs, model.uploads) {
         model.cached<T>(path)?.let { doc.value = it }
+        // Without the hub, the last answer from disk rather than an empty page.
+        if (doc.value == null) model.kept(path, serializer)?.let { if (doc.value == null) doc.value = it }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 doc.loading = doc.asks > 0
@@ -211,7 +213,7 @@ fun CardHead(icon: ImageVector, color: Color, title: String, trailing: String? =
 
 /** A big number with its unit set smaller beside it: "78.45 kg". */
 @Composable
-fun ValueUnit(value: String, unit: String?, color: Color = colors.text, style: TextStyle = Type.value, modifier: Modifier = Modifier) {
+fun ValueUnit(value: String, unit: String?, modifier: Modifier = Modifier, color: Color = colors.text, style: TextStyle = Type.value) {
     Row(modifier, verticalAlignment = Alignment.Bottom) {
         Text(value, style = style, color = color, maxLines = 1)
         if (!unit.isNullOrEmpty()) {
@@ -225,7 +227,7 @@ fun ValueUnit(value: String, unit: String?, color: Color = colors.text, style: T
 @Composable
 fun Stat(value: String, label: String, modifier: Modifier = Modifier, color: Color = colors.text, unit: String? = null) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        ValueUnit(value, unit, color, Type.value)
+        ValueUnit(value, unit, color = color, style = Type.value)
         Text(label, style = Type.small, color = colors.muted, textAlign = TextAlign.Center, maxLines = 1)
     }
 }

@@ -11,8 +11,9 @@
  * there for good, so its raw bytes are kept apart as ".bad" and it's acked, and the rest comes.
  *
  * 8/1 lists "today's" files and 8/2 the older ones, as 7-byte ids. Each is asked for with 8/3 and
- * arrives on the activity channel in chunks: u16 LE count, u16 LE index from 1, then data. The
- * whole file ends in a CRC-32 of the rest.
+ * arrives on the activity channel in chunks: u16 LE count, u16 LE index from 1, then data. Each
+ * chunk goes in its place by its index, so one sent again, or late, doesn't shift the rest; the
+ * file is whole once every index has come. The whole file ends in a CRC-32 of the rest.
  */
 package com.xern.xrnfit.watch
 
@@ -54,7 +55,7 @@ class Fetcher(
         for (id in ids) {
             drain(link.activity)
             link.send(Commands.fetchFile(id.bytes()))
-            val got = java.io.ByteArrayOutputStream()
+            val got = Chunks()
             val file = withTimeoutOrNull(fileMs) { assemble(link.activity, got) }
             val why = when {
                 file == null -> "didn't arrive"
@@ -76,7 +77,7 @@ class Fetcher(
                 log("${id.name}: $why ($n of $GIVE_UP_AFTER), left on the watch")
                 return Round(fetched, skipped, cutShort = true)
             }
-            archive.saveBad(id, file ?: got.toByteArray())
+            archive.saveBad(id, file ?: got.joined())
             link.send(Commands.ackFile(id.bytes()))
             log("${id.name}: $why $n times, kept as bad and acked")
             skipped += id
@@ -84,22 +85,44 @@ class Fetcher(
         return Round(fetched, skipped, cutShort = false)
     }
 
-    /** Into [out], so what came of a file that timed out can still be kept. */
-    private suspend fun assemble(chunks: ReceiveChannel<ByteArray>, out: java.io.ByteArrayOutputStream): ByteArray {
-        while (true) {
-            val chunk = chunks.receive()
-            if (chunk.size < 4) continue
-            val total = (chunk[0].toInt() and 0xFF) or ((chunk[1].toInt() and 0xFF) shl 8)
+    /** A file's chunks so far, by index. */
+    class Chunks {
+        private var total = 0
+        private val parts = java.util.TreeMap<Int, ByteArray>()
+
+        /** Takes one chunk (with its 4-byte head); the whole file once every index from 1 to the count has come. */
+        fun add(chunk: ByteArray): ByteArray? {
+            if (chunk.size < 4) return null
+            val count = (chunk[0].toInt() and 0xFF) or ((chunk[1].toInt() and 0xFF) shl 8)
             val index = (chunk[2].toInt() and 0xFF) or ((chunk[3].toInt() and 0xFF) shl 8)
-            if (index == 1) out.reset()
-            out.write(chunk, 4, chunk.size - 4)
-            if (index == total) return out.toByteArray()
+            if (count == 0 || index !in 1..count) return null
+            // Another count is another sending of the file, from the start.
+            if (count != total) {
+                parts.clear()
+                total = count
+            }
+            parts[index] = chunk.copyOfRange(4, chunk.size)
+            return if (parts.size == total) joined() else null
         }
+
+        /** What has come, in order, gaps closed up: what a file that timed out is kept as. */
+        fun joined(): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            parts.values.forEach(out::write)
+            return out.toByteArray()
+        }
+    }
+
+    /** Into [got], so what came of a file that timed out can still be kept. */
+    private suspend fun assemble(chunks: ReceiveChannel<ByteArray>, got: Chunks): ByteArray {
+        while (true) got.add(chunks.receive())?.let { return it }
     }
 
     /** Chunks left over from a file that timed out would corrupt the next one. */
     private fun drain(chunks: ReceiveChannel<ByteArray>) {
-        while (chunks.tryReceive().isSuccess) Unit
+        do {
+            val left = chunks.tryReceive()
+        } while (left.isSuccess)
     }
 
     companion object {

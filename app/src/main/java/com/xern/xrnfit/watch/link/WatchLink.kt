@@ -38,6 +38,13 @@ class WatchLink(
     private val resendMs: Long = V2.SEND_TIMEOUT_MS.toLong(),
 ) {
     private val lock = Any()
+
+    /**
+     * Held from taking frames off the [window] until they're written. Frames get their sequence
+     * numbers as they leave the window, and the fetcher, the event handler, notifications and music
+     * all send from their own threads: without it, one could write 6 before another wrote 5.
+     */
+    private val writing = Any()
     private val window = SendWindow()
     private var resend: Job? = null
     private var reader: Job? = null
@@ -111,15 +118,13 @@ class WatchLink(
         } else {
             V2.data(V2.CHANNEL_PROTOBUF, V2.ENCRYPTED, WatchCrypto.ctr(k.encrypt, command))
         }
-        val frames = synchronized(lock) { window.send(payload) }
-        writeAll(frames)
+        writeInOrder { window.send(payload) }
         armResend(restart = false)
     }
 
     /** A part of an upload (an icon), on the data channel, in the clear as the watch takes it. */
     fun sendData(part: ByteArray) {
-        val frames = synchronized(lock) { window.send(V2.data(V2.CHANNEL_DATA, V2.PLAIN, part)) }
-        writeAll(frames)
+        writeInOrder { window.send(V2.data(V2.CHANNEL_DATA, V2.PLAIN, part)) }
         armResend(restart = false)
     }
 
@@ -153,6 +158,11 @@ class WatchLink(
 
     private fun writeAll(frames: List<ByteArray>) = frames.forEach(::write)
 
+    /** Takes frames from the window and writes them before anyone else can take any. */
+    private fun writeInOrder(take: () -> List<ByteArray>) = synchronized(writing) {
+        writeAll(synchronized(lock) { take() })
+    }
+
     /** Starts the resend timer, or restarts it after an ack moved the window. */
     private fun armResend(restart: Boolean) {
         synchronized(lock) {
@@ -165,12 +175,19 @@ class WatchLink(
             resend?.cancel()
             resend = scope.launch {
                 delay(resendMs)
-                val again = synchronized(lock) { window.timedOut() }
-                if (again == null) {
+                var gaveUp = false
+                synchronized(writing) {
+                    val again = synchronized(lock) { window.timedOut() }
+                    if (again == null) {
+                        gaveUp = true
+                    } else {
+                        log("resending ${again.size} frames")
+                        writeAll(again)
+                    }
+                }
+                if (gaveUp) {
                     close(LinkClosed("the watch stopped acknowledging"))
                 } else {
-                    log("resending ${again.size} frames")
-                    writeAll(again)
                     synchronized(lock) { resend = null }
                     armResend(restart = false)
                 }
@@ -228,11 +245,11 @@ class WatchLink(
     private fun onPacket(p: V2.Packet) {
         when (p.type) {
             V2.ACK -> {
-                writeAll(synchronized(lock) { window.acked(p.seq) })
+                writeInOrder { window.acked(p.seq) }
                 armResend(restart = true)
             }
             V2.NACK -> {
-                writeAll(synchronized(lock) { window.nacked(p.seq) })
+                writeInOrder { window.nacked(p.seq) }
                 armResend(restart = true)
             }
             V2.SESSION -> sessionAnswer.complete(Unit)

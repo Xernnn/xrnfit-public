@@ -44,25 +44,32 @@ fun SignIn() {
     SignInScreen(model.address, model.user, model::signIn)
 }
 
+/** What the sign-in page sends: a password, or a device login in its place. */
+fun signInReady(address: String, user: String, password: String, device: String): Boolean =
+    address.isNotBlank() && (device.isNotBlank() || (user.isNotBlank() && password.isNotEmpty()))
+
 /** The sign-in page itself, apart from the model, so a preview can render it. */
 @Composable
-fun SignInScreen(lastAddress: String, lastUser: String, signIn: suspend (address: String, user: String, password: String) -> String?) {
+fun SignInScreen(lastAddress: String, lastUser: String, signIn: suspend (address: String, user: String, password: String, device: String) -> String?) {
     val scope = rememberCoroutineScope()
     var address by rememberSaveable { mutableStateOf(lastAddress) }
     var user by rememberSaveable { mutableStateOf(lastUser) }
     // Held only until it's sent: not saved across a restart, and never stored.
     var secret by remember { mutableStateOf("") }
+    // Kept sealed once the hub has taken it; until then, like the password.
+    var device by remember { mutableStateOf("") }
     var waiting by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    val ready = address.isNotBlank() && user.isNotBlank() && secret.isNotEmpty() && !waiting
+    val ready = signInReady(address, user, secret, device) && !waiting
 
     fun send() {
         if (!ready) return
         waiting = true
         problem = null
         scope.launch {
-            problem = signIn(address, user, secret)
+            problem = signIn(address, user, secret, device)
             secret = ""
+            device = ""
             waiting = false
         }
     }
@@ -100,6 +107,16 @@ fun SignInScreen(lastAddress: String, lastUser: String, signIn: suspend (address
             { secret = it },
             Modifier.fillMaxWidth(),
             label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { send() }),
+        )
+        OutlinedTextField(
+            device,
+            { device = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("Device login") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,10 +20,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -41,15 +42,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xern.xrnfit.data.BmiBand
 import com.xern.xrnfit.data.Span
+import com.xern.xrnfit.data.DIAMOND_TIMES
 import com.xern.xrnfit.data.GOLD_TIMES
+import com.xern.xrnfit.data.MASTER_TIMES
 import com.xern.xrnfit.data.niceTicks
 import com.xern.xrnfit.data.SILVER_TIMES
 import com.xern.xrnfit.data.stepTier
 import com.xern.xrnfit.data.ticked
 import com.xern.xrnfit.data.lapsOf
+import com.xern.xrnfit.data.arcAt
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 // Everything drawn by hand on a Canvas: rings, bars, stripes, gauges. No chart library.
 
@@ -60,6 +65,7 @@ import kotlin.math.min
  */
 @Composable
 fun Rings(rings: List<Pair<Float, Color>>, modifier: Modifier = Modifier, stroke: Dp = 16.dp, gap: Dp = 6.dp, label: String = "Progress rings") {
+    val g = gloss()
     Canvas(modifier.semantics { contentDescription = label }) {
         val w = stroke.toPx()
         rings.forEachIndexed { i, (progress, color) ->
@@ -67,6 +73,10 @@ fun Rings(rings: List<Pair<Float, Color>>, modifier: Modifier = Modifier, stroke
             val box = Size(size.width - inset * 2, size.height - inset * 2)
             if (box.width <= 0) return@forEachIndexed
             val topLeft = Offset(inset, inset)
+            if (color == g.black) {
+                masterRing(g, Offset(size.width / 2, size.height / 2), box.width / 2, w, progress)
+                return@forEachIndexed
+            }
             drawArc(color.copy(alpha = 0.18f), 0f, 360f, false, topLeft, box, style = Stroke(w))
             val laps = lapsOf(progress.toDouble())
             if (laps.laps == 0) {
@@ -92,18 +102,33 @@ fun Rings(rings: List<Pair<Float, Color>>, modifier: Modifier = Modifier, stroke
 }
 
 /**
- * A day's steps ring in its tier's colour, with a tick inside on a gold day only: a ring just past
- * the goal is bronze, not ticked. A [future] day, still to come, is a faint track.
+ * A master ring, three goals or more: full and glossy, with the lap past the last whole goal drawn
+ * a shade lighter over it and a shadow under its head, as any ring past 100% is.
+ */
+private fun DrawScope.masterRing(g: Gloss, c: Offset, r: Float, w: Float, progress: Float) {
+    masterArc(g, c, r, w, -90f, 360f)
+    val sweep = 360f * lapsOf(progress.toDouble()).rest
+    if (sweep < 0.5f) return
+    val angle = Math.toRadians((-90.0 + max(sweep, 4f) + 6))
+    val shadowAt = Offset(c.x + (r * kotlin.math.cos(angle)).toFloat(), c.y + (r * kotlin.math.sin(angle)).toFloat())
+    drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent), shadowAt, w * 0.95f), w * 0.95f, shadowAt)
+    masterArc(g, c, r, w, -90f, sweep, lighter = true)
+}
+
+/**
+ * A day's steps ring in its tier's colour, with a tick inside on a gold, diamond or master day only:
+ * a ring just past the goal is bronze, not ticked. A [future] day, still to come, is a faint track.
  */
 @Composable
-fun DayRing(steps: Double?, goal: Int, modifier: Modifier = Modifier.size(32.dp), stroke: Dp = 4.dp, future: Boolean = false) {
+fun DayRing(steps: Double?, goal: Int, modifier: Modifier = Modifier, stroke: Dp = 4.dp, future: Boolean = false) {
     val tier = stepTier(steps, goal)
     val color = if (future) colors.faint else tierColor(tier)
+    val ink = if (future) colors.faint else tierInk(tier)
     val share = if (future) 0f else ((steps ?: 0.0) / goal.coerceAtLeast(1)).toFloat()
     Box(modifier, Alignment.Center) {
         Rings(listOf(share to color), Modifier.fillMaxSize(), stroke, gap = 0.dp, label = "${(share * 100).toInt()} percent of the goal")
         if (!future && ticked(tier)) {
-            Canvas(Modifier.fillMaxSize(0.46f)) { tick(size.width / 2, size.height / 2, size.width / 2, color, 2.2.dp.toPx()) }
+            Canvas(Modifier.fillMaxSize(0.46f)) { tick(size.width / 2, size.height / 2, size.width / 2, ink, 2.2.dp.toPx()) }
         }
     }
 }
@@ -111,9 +136,10 @@ fun DayRing(steps: Double?, goal: Int, modifier: Modifier = Modifier.size(32.dp)
 /**
  * Bars for a run of slots (days, months), with the goal as a dashed line, as Google Fit's trend
  * cards draw them. [highlight] is drawn full colour, the rest a little paler. For steps ([tiers]):
- * a tick over each gold bar only, and the goal (1×), silver (1.5×) and gold (2×) lines each in its
- * tier's colour, so the three tell apart; silver and gold only when a bar reaches that high, as the
- * axis isn't stretched to show them.
+ * a tick over each gold, diamond or master bar only, and the goal (1×), silver (1.5×), gold (2×),
+ * diamond (2.5×) and master (3×) lines each in its tier's colour, so they tell apart; the higher ones
+ * only when a bar reaches that high, as the axis isn't stretched to show them. A bar tinted master's
+ * black is drawn glossy with sparks ([masterBar]).
  */
 @Composable
 fun GoalBars(
@@ -132,6 +158,9 @@ fun GoalBars(
     val bronze = colors.bronze
     val silver = colors.silver
     val gold = colors.gold
+    val diamond = colors.diamond
+    val g = gloss()
+    val masterInk = colors.masterInk
     Canvas(modifier.semantics { contentDescription = "Bar chart" }) {
         val n = values.size.coerceAtLeast(1)
         val top = (values.filterNotNull() + listOfNotNull(goal)).maxOrNull()?.takeIf { it > 0 } ?: 1.0
@@ -142,27 +171,36 @@ fun GoalBars(
         fun lineAt(v: Double) = size.height - (v / top * plot).toFloat()
         val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
         if (tiers && goal != null) {
-            listOf(SILVER_TIMES to silver, GOLD_TIMES to gold).forEach { (times, c) ->
+            listOf(SILVER_TIMES to silver, GOLD_TIMES to gold, DIAMOND_TIMES to diamond, MASTER_TIMES to masterInk).forEach { (times, c) ->
                 val v = goal * times
                 if (v <= top) drawLine(c.copy(alpha = 0.85f), Offset(0f, lineAt(v)), Offset(size.width, lineAt(v)), 1.dp.toPx(), pathEffect = dash)
             }
+            // Master's line ends in a spark, so it isn't taken for silver's.
+            val m = goal * MASTER_TIMES
+            if (m <= top && g.black != masterInk) spark(Offset(size.width - 3.dp.toPx(), lineAt(m)), 3.5.dp.toPx())
         }
         values.forEachIndexed { i, v ->
             val x = i * slot + (slot - bar) / 2
             val h = if (v == null || v <= 0) 2.dp.toPx() else (v / top * plot).toFloat().coerceAtLeast(3.dp.toPx())
             val own = tints?.getOrNull(i) ?: color
+            val master = own == g.black && v != null && v > 0
+            val ink = if (own == g.black) masterInk else own
             val tint = when {
                 v == null || v <= 0 -> faint
                 selected != null -> if (i == selected) own else own.copy(alpha = 0.32f)
                 highlight == null || i == highlight -> own
                 else -> own.copy(alpha = 0.75f)
             }
-            if (selected == i) drawRoundRect(own.copy(alpha = 0.12f), Offset(i * slot, 0f), Size(slot, size.height), CornerRadius(6.dp.toPx()))
-            drawRoundRect(tint, Offset(x, size.height - h), Size(bar, h), CornerRadius(bar / 2, bar / 2))
+            if (selected == i) drawRoundRect(ink.copy(alpha = 0.12f), Offset(i * slot, 0f), Size(slot, size.height), CornerRadius(6.dp.toPx()))
+            if (master) {
+                masterBar(g, Offset(x, size.height - h), Size(bar, h), CornerRadius(bar / 2, bar / 2), tint.alpha)
+            } else {
+                drawRoundRect(tint, Offset(x, size.height - h), Size(bar, h), CornerRadius(bar / 2, bar / 2))
+            }
             if (checks && goal != null && v != null && v >= GOLD_TIMES * goal) {
                 val cx = x + bar / 2
                 val cy = size.height - h - 9.dp.toPx()
-                tick(cx, cy, 5.dp.toPx(), own)
+                tick(cx, cy, 5.dp.toPx(), ink)
             }
         }
         if (goal != null) drawLine(if (tiers) bronze.copy(alpha = 0.85f) else faint, Offset(0f, lineAt(goal)), Offset(size.width, lineAt(goal)), 1.dp.toPx(), pathEffect = dash)
@@ -499,17 +537,45 @@ fun GoalGauge(fraction: Float, color: Color, modifier: Modifier = Modifier, stro
 }
 
 /**
- * A day on a 24-hour dial, midnight at the top, as Google Fit draws a night: [from] to [to] (minutes
- * after midnight) as a thick arc, and the usual night as a thin line outside it.
+ * A day on a 24-hour dial, midnight at the top, as Google Fit draws a night: each of [arcs] (minutes
+ * after midnight, from and to: the night and any nap) as a thick arc, the [focus]ed one bright and
+ * the others faded while one is, and the usual night as a thin line outside them. An arc with
+ * [stages] (the same order as [arcs]) is drawn as them, each stage in its colour as the hypnogram
+ * has it; one without is plain [color]. A tap on an arc gives [onTap] its index, a tap anywhere
+ * else null.
  */
 @Composable
-fun ClockDial(from: Int, to: Int, color: Color, modifier: Modifier = Modifier, usualFrom: Int? = null, usualTo: Int? = null, stroke: Dp = 18.dp) {
+fun ClockDial(
+    arcs: List<Pair<Int, Int>>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    usualFrom: Int? = null,
+    usualTo: Int? = null,
+    stroke: Dp = 18.dp,
+    focus: Int? = null,
+    onTap: ((Int?) -> Unit)? = null,
+    stages: List<List<Span>> = emptyList(),
+) {
     val track = colors.card2
+    val pieces = stages.map { spans -> spans.map { Triple(clockMinutes(it.start), clockMinutes(it.end), stageColor(it.stage)) } }
     val usual = colors.faint
     val labels = colors.muted
     val measurer = rememberTextMeasurer()
     val tiny = Type.tiny
-    Canvas(modifier.semantics { contentDescription = "Asleep ${from / 60}:${"%02d".format(from % 60)} to ${to / 60}:${"%02d".format(to % 60)}" }) {
+    val said = arcs.joinToString(", ") { (from, to) -> "${from / 60}:${"%02d".format(from % 60)} to ${to / 60}:${"%02d".format(to % 60)}" }
+    val taps = if (onTap == null) Modifier else Modifier.pointerInput(arcs, onTap) {
+        detectTapGestures { o ->
+            val w = stroke.toPx()
+            val ringR = min(size.width, size.height) / 2f - 16.dp.toPx() - 8.dp.toPx() - w / 2
+            val dx = o.x - size.width / 2f
+            val dy = o.y - size.height / 2f
+            val onRing = abs(kotlin.math.hypot(dx, dy) - ringR) <= w * 1.5f
+            // Degrees from three o'clock, back to minutes from midnight at the top.
+            val minute = Math.floorMod(((Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble()) + 90) / 360 * 1440).roundToInt(), 1440)
+            onTap(if (onRing) arcAt(minute, arcs, ARC_SLACK) else null)
+        }
+    }
+    Canvas(modifier.then(taps).semantics { contentDescription = "Asleep $said" }) {
         val w = stroke.toPx()
         val labelRoom = 16.dp.toPx()
         val outer = min(size.width, size.height) / 2 - labelRoom
@@ -518,7 +584,31 @@ fun ClockDial(from: Int, to: Int, color: Color, modifier: Modifier = Modifier, u
         fun sweepOf(a: Int, b: Int) = (Math.floorMod(b - a, 1440) / 1440f) * 360f
         fun startOf(a: Int) = a / 1440f * 360f - 90f
         drawCircle(track, ringR, c, style = Stroke(w))
-        drawArc(color, startOf(from), sweepOf(from, to), false, Offset(c.x - ringR, c.y - ringR), Size(ringR * 2, ringR * 2), style = Stroke(w, cap = StrokeCap.Round))
+        val ring = Offset(c.x - ringR, c.y - ringR)
+        val ringSize = Size(ringR * 2, ringR * 2)
+        fun pointAt(minute: Int): Offset {
+            val a = Math.toRadians(startOf(minute).toDouble())
+            return Offset(c.x + (ringR * kotlin.math.cos(a)).toFloat(), c.y + (ringR * kotlin.math.sin(a)).toFloat())
+        }
+        arcs.forEachIndexed { i, (from, to) ->
+            val parts = pieces.getOrNull(i).orEmpty()
+            val faded = focus != null && i != focus
+            // Faded as one layer, so where the stages and the ends overlap doesn't show darker.
+            if (faded) drawContext.canvas.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = 0.35f })
+            if (parts.isEmpty()) {
+                drawArc(color, startOf(from), max(sweepOf(from, to), 1f), false, ring, ringSize, style = Stroke(w, cap = StrokeCap.Round))
+            } else {
+                // Round ends in the first and last stage's colours; between them the stages butt
+                // against each other, over the sleep's own colour for any time between stages.
+                drawCircle(parts.first().third, w / 2, pointAt(from))
+                drawCircle(parts.last().third, w / 2, pointAt(to))
+                drawArc(color, startOf(from), sweepOf(from, to), false, ring, ringSize, style = Stroke(w, cap = StrokeCap.Butt))
+                parts.forEach { (a, b, ink) ->
+                    if (a != b) drawArc(ink, startOf(a), sweepOf(a, b), false, ring, ringSize, style = Stroke(w, cap = StrokeCap.Butt))
+                }
+            }
+            if (faded) drawContext.canvas.restore()
+        }
         if (usualFrom != null && usualTo != null) {
             val ur = outer - 2.dp.toPx()
             drawArc(usual, startOf(usualFrom), sweepOf(usualFrom, usualTo), false, Offset(c.x - ur, c.y - ur), Size(ur * 2, ur * 2), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
@@ -532,6 +622,9 @@ fun ClockDial(from: Int, to: Int, color: Color, modifier: Modifier = Modifier, u
         }
     }
 }
+
+/** Minutes past either end of an arc on the dial that a tap still reaches: a 45-minute nap is a thin arc. */
+private const val ARC_SLACK = 30
 
 /**
  * A value on three bands (low, standard, high) with a ring marking it, as Renpho shows a body figure:

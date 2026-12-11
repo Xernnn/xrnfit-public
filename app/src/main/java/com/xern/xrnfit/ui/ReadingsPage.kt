@@ -34,6 +34,10 @@ import com.xern.xrnfit.data.twelveMonthsOf
 import com.xern.xrnfit.data.windowOf
 import com.xern.xrnfit.data.windowTitle
 import com.xern.xrnfit.data.stepBack
+import com.xern.xrnfit.data.backOf
+import com.xern.xrnfit.data.slotOf
+import com.xern.xrnfit.data.twelveMonthsBackOf
+import com.xern.xrnfit.data.windowBackOf
 import com.xern.xrnfit.data.merged
 import com.xern.xrnfit.data.monthsOf
 import com.xern.xrnfit.data.sleepShares
@@ -101,8 +105,11 @@ fun ReadingPage(reading: Reading, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf("day") }
     var back by rememberSaveable { mutableLongStateOf(0) }
     val today = LocalDate.now()
-    val pick: (String) -> Unit = { tab = it; back = 0 }
+    // The day picked on a period's title, as an epoch day: its window is shown with it picked.
+    var focus by rememberSaveable { mutableStateOf<Long?>(null) }
+    val pick: (String) -> Unit = { tab = it; back = 0; focus = null }
     val step: (Long) -> Unit = { back = stepBack(back, it) }
+    val jumpDay: (LocalDate) -> Unit = { back = backOf(it, today) ?: 0 }
     if (tab == "day") {
         val day = today.minusDays(back)
         val path = if (reading == Reading.SPO2) "spo2" else "stress"
@@ -115,14 +122,18 @@ fun ReadingPage(reading: Reading, onBack: () -> Unit) {
         CompositionLocalProvider(LocalPageProblem provides problemOf(points.second, night)) {
             ReadingDayContent(
                 ReadingDayView(reading, day, today, points.first, night.value?.sessions.orEmpty()),
-                tab, pick, step, points.second.loading, { points.second.refresh(); night.refresh() }, onBack,
+                tab, pick, step, points.second.loading, { points.second.refresh(); night.refresh() }, onBack, onJump = jumpDay,
             )
         }
     } else {
         val (from, to) = if (tab == "year") twelveMonthsOf(today, back) else windowOf(tab, today, back)
         val days = rememberDoc<DaysDoc>("api/v1/health/days?from=$from&to=$to")
         CompositionLocalProvider(LocalPageProblem provides problemOf(days)) {
-            ReadingPeriodContent(reading, tab, from, to, today, days.value?.days.orEmpty(), pick, step, back > 0, days.loading, days::refresh, onBack)
+            ReadingPeriodContent(reading, tab, from, to, today, days.value?.days.orEmpty(), pick, step, back > 0, days.loading, days::refresh, onBack,
+                initialPick = focus?.let { slotOf(from, to, LocalDate.ofEpochDay(it), monthly = tab == "year") },
+                jumpAt = focus?.let(LocalDate::ofEpochDay) ?: to,
+                onJump = { d -> focus = d.toEpochDay(); back = if (tab == "year") twelveMonthsBackOf(today, d) else windowBackOf(tab, today, d) },
+            )
         }
     }
 }
@@ -137,25 +148,25 @@ fun ReadingDayContent(
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     initialPick: Int? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
     val r = v.reading
     val color = r.color()
     val tints = r.tints()
-    val midnight = midnightOf(v.day)
-    val slots = slotSpreads(v.samples, midnight)
+    val slots = slotSpreads(v.samples, v.day)
     var picked by remember(v.day) { mutableStateOf(initialPick) }
     val last = v.samples.maxByOrNull { it.first }
     val low = v.samples.minByOrNull { it.second }
     val high = v.samples.maxByOrNull { it.second }
     val values = v.samples.map { it.second }
-    val shades = sleepShares(v.sleeps, midnight)
+    val shades = sleepShares(v.sleeps, v.day)
     val (asleep, awake) = splitByNight(v.samples, sleepSpans(v.sleeps))
     Page(refreshing, onRefresh) {
         item { DetailBar(r.title, onBack) }
         item { Segments(DAY_TABS, tab, onTab) }
         item {
             FitCard {
-                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today)
+                DayStepper(dayTitle(v.day, v.today), step, v.day < v.today, v.day, onJump)
                 val slot = picked?.let { i -> slots.getOrNull(i)?.let { i to it } }
                 if (slot != null) {
                     val (i, s) = slot
@@ -214,13 +225,15 @@ fun ReadingPeriodContent(
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     initialPick: Int? = null,
+    jumpAt: LocalDate? = null,
+    onJump: ((LocalDate) -> Unit)? = null,
 ) {
     val color = r.color()
     val tints = r.tints()
     // Only the window's days, whatever the answer held.
     val days = days.filter { it.date >= from.toString() && it.date <= to.toString() }
     val byDate = days.associateBy { it.date }
-    var picked by remember(tab, from) { mutableStateOf(initialPick) }
+    var picked by remember(tab, from, initialPick) { mutableStateOf(initialPick) }
     val perDay = monthsOf(from, to).flatMap { it.second }.map { d -> d to byDate[d.toString()]?.let(r::of) }
     // A year is drawn by month: each month's lowest, mean of its days, and highest.
     val slots: List<Pair<String, Spread3?>> = if (tab == "year") {
@@ -240,7 +253,7 @@ fun ReadingPeriodContent(
         item { Segments(DAY_TABS, tab, onTab) }
         item {
             FitCard {
-                DayStepper(title, step, canForward)
+                DayStepper(title, step, canForward, jumpAt, onJump)
                 val s = pick?.second
                 if (pick != null) {
                     Headline(pick.first, r.text(s?.avg), r.unit, s?.let { tints[tierOf(it.avg, r.tiers)] } ?: color, picked = true, trailing = s?.let { "range ${r.span(it)}" })
@@ -260,7 +273,7 @@ fun ReadingPeriodContent(
                 )
                 val axis = Modifier.bleed(CHART_BLEED).padding(end = RANGE_GUTTER)
                 if (tab == "year") {
-                    SlotAxis(monthsOf(from, to).map { it.first.month.name.take(1) }, nowMonth, axis)
+                    SlotAxis(monthsOf(from, to).map { it.first.month.name.take(1) }, axis, nowMonth)
                 } else {
                     DayAxis(from, to, today, axis)
                 }

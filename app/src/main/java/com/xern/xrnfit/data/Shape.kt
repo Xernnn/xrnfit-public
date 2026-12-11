@@ -33,15 +33,12 @@ fun lastDays(days: List<HealthDay>, today: LocalDate, n: Int = 7): List<Pair<Loc
     return (n - 1 downTo 0).map { back -> today.minusDays(back.toLong()).let { it to byDate[it.toString()] } }
 }
 
-/** Each hour of [day]: the lowest and highest heart rate in it, or null for an hour without one. */
+/** Each hour of [day]'s clock ([clockSlot]): the lowest and highest heart rate in it, or null for an hour without one. */
 fun hourlyRanges(samples: List<Pair<Long, Double>>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<Pair<Double, Double>?> {
-    val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
     val hours = Array<MutableList<Double>>(24) { mutableListOf() }
     for ((at, bpm) in samples) {
-        // Before midnight belongs to yesterday: plain division would round -0.3 h to hour 0.
-        if (at < start) continue
-        val h = ((at - start) / 3_600_000L).toInt()
-        if (h in 0..23) hours[h] += bpm
+        val h = clockSlot(at, day, zone, 24) ?: continue
+        hours[h] += bpm
     }
     return hours.map { if (it.isEmpty()) null else it.min() to it.max() }
 }

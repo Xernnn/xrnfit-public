@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -49,6 +53,8 @@ import com.xern.xrnfit.data.clock
 import com.xern.xrnfit.data.along
 import com.xern.xrnfit.data.datesFrom
 import com.xern.xrnfit.data.dayPlain
+import com.xern.xrnfit.watch.AlarmEdits
+import com.xern.xrnfit.watch.AppSwitches
 import com.xern.xrnfit.watch.BatteryLog
 import com.xern.xrnfit.watch.CallWatcher
 import com.xern.xrnfit.watch.WatchEvent
@@ -58,6 +64,10 @@ import com.xern.xrnfit.watch.WatchNow
 import com.xern.xrnfit.watch.WatchPrefs
 import com.xern.xrnfit.watch.WatchService
 import com.xern.xrnfit.watch.WatchState
+import com.xern.xrnfit.watch.alarmDays
+import com.xern.xrnfit.watch.alarmTime
+import com.xern.xrnfit.watch.proto.Spo2Config
+import com.xern.xrnfit.watch.proto.WatchAlarm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
@@ -71,10 +81,46 @@ fun watchState(w: WatchNow, ready: Boolean): String = when {
 }
 
 private val HEART_EVERY = listOf("-1" to "Off", "0" to "Smart", "1" to "1 min", "10" to "10 min", "30" to "30 min")
+
+/** The high heart-rate alert's steps, Mi Fitness's: off, or 100 to 150 beats a minute. */
+internal val HIGH_ALERTS = listOf(0, 100, 110, 120, 130, 140, 150)
+
+/** The low heart-rate alert's steps, Mi Fitness's: off, or 40 to 50 beats a minute. */
+internal val LOW_ALERTS = listOf(0, 40, 45, 50)
+
+/** An alert's steps, plus what the watch has when that isn't one of them (set elsewhere), so the menu shows it. */
+internal fun alertChoices(steps: List<Int>, current: Int?): List<Int> =
+    if (current == null || current in steps || current < 0) steps else (steps + current).sorted()
+
+internal fun alertLabel(bpm: Int): String = if (bpm <= 0) "Off" else "$bpm bpm"
+
+/** The SpO2 modes the watch offers, as the Watch page's menu lists them. */
+internal fun spo2Choices(s: Spo2Config): List<Int> =
+    listOfNotNull(Spo2Config.OFF, Spo2Config.SLEEP, Spo2Config.ALL_DAY.takeIf { s.offersAllDay })
+
+internal fun spo2Label(mode: Int): String = when (mode) {
+    Spo2Config.SLEEP -> "Sleep"
+    Spo2Config.ALL_DAY -> "All day"
+    else -> "Off"
+}
+
 private const val WEEK_MS = 7 * 86_400_000L
 
 /** An app whose notifications go to the watch, with today's count and whether it's on. */
 data class NoteApp(val pkg: String, val label: String, val today: Int?, val on: Boolean)
+
+/**
+ * The Watch page's apps: the ones [seen] notifying lately (oldest first, as WatchPrefs keeps them)
+ * newest first, then every one switched the other way from a new app ([AppSwitches.apart]) that they
+ * no longer hold, by name. A muted app never notifies the watch again, so it soon drops out of
+ * [seen]; listed apart, it can always be switched back on (and, with only picked apps going, a
+ * picked one off).
+ */
+fun noteApps(seen: List<String>, switches: AppSwitches, counts: Map<String, Int>, label: (String) -> String): List<NoteApp> {
+    val listed = seen.reversed().map { pkg -> NoteApp(pkg, label(pkg), counts[pkg], switches.on(pkg)) }
+    val apart = (switches.apart - seen.toSet()).map { pkg -> NoteApp(pkg, label(pkg), counts[pkg], switches.on(pkg)) }.sortedBy { it.label.lowercase() }
+    return listed + apart
+}
 
 /** What the watch page shows, so a preview can draw it from made-up data. */
 data class WatchView(
@@ -90,8 +136,23 @@ data class WatchView(
     val log: List<Charge> = emptyList(),
     /** null until the watch has said: -1 off, 0 smart, else minutes. */
     val heartEvery: Int? = null,
+    /** Advanced sleep monitoring, as the watch has it; null until the watch has said. */
+    val advancedSleep: Boolean? = null,
+    /** The heart-rate alerts, as the watch has them: 0 off, else beats a minute; null until the watch has said. */
+    val alertHigh: Int? = null,
+    val alertLow: Int? = null,
+    /** SpO2 measuring as the watch has it, with the modes it offers; null until the watch has said. */
+    val spo2: Spo2Config? = null,
+    /** All-day stress tracking as the watch has it; null until the watch has said. */
+    val stressAllDay: Boolean? = null,
+    /** The alarms, with changes not yet sent; null until the watch has said. */
+    val alarms: List<WatchAlarm>? = null,
+    /** How many alarms the watch holds. */
+    val maxAlarms: Int = 10,
     val notesAllowed: Boolean = true,
     val notes: Boolean = true,
+    /** "Only apps I pick": a new app stays off the watch until switched on. */
+    val pickedOnly: Boolean = false,
     val apps: List<NoteApp> = emptyList(),
     val callsAllowed: Boolean = true,
     val calls: Boolean = true,
@@ -105,8 +166,17 @@ data class WatchView(
 class WatchActions(
     val sync: () -> Unit = {},
     val heartEvery: (Int) -> Unit = {},
+    val advancedSleep: (Boolean) -> Unit = {},
+    val alertHigh: (Int) -> Unit = {},
+    val alertLow: (Int) -> Unit = {},
+    val spo2: (Int) -> Unit = {},
+    val stressAllDay: (Boolean) -> Unit = {},
+    /** The alarm at an index changed, or a new one added (index null). */
+    val alarm: (Int?, WatchAlarm) -> Unit = { _, _ -> },
+    val removeAlarm: (Int) -> Unit = {},
     val allowNotes: () -> Unit = {},
     val notes: (Boolean) -> Unit = {},
+    val pickedOnly: (Boolean) -> Unit = {},
     val app: (String, Boolean) -> Unit = { _, _ -> },
     val allowCalls: () -> Unit = {},
     val calls: (Boolean) -> Unit = {},
@@ -135,7 +205,7 @@ fun WatchPage(onBack: () -> Unit) {
     val notesAllowed = remember(changes) { WatchNotifications.allowed(context) }
     val view = remember(watch, changes, logged, battery, events) {
         val counts = prefs.sentToday()
-        val muted = prefs.mutedApps
+        val switches = prefs.switches
         WatchView(
             ready = ready,
             name = prefs.name ?: "Watch",
@@ -148,9 +218,17 @@ fun WatchPage(onBack: () -> Unit) {
             lastSync = prefs.lastSync,
             log = battery.map { Charge(it.at, it.level, it.charging) },
             heartEvery = watch.heartRateEvery ?: prefs.heartRateEvery,
+            advancedSleep = watch.advancedSleep ?: prefs.advancedSleep,
+            alertHigh = watch.alertHigh ?: prefs.alertHigh,
+            alertLow = watch.alertLow ?: prefs.alertLow,
+            spo2 = watch.spo2?.let { s -> if (watch.status == WatchNow.Status.CONNECTED) s else s.copy(mode = prefs.spo2Mode ?: s.mode) },
+            stressAllDay = watch.stressAllDay?.let { if (watch.status == WatchNow.Status.CONNECTED) it else prefs.stressAllDay ?: it },
+            alarms = (prefs.alarmEdits?.alarms ?: watch.alarms),
+            maxAlarms = watch.maxAlarms ?: 10,
             notesAllowed = notesAllowed,
             notes = prefs.notifications,
-            apps = prefs.seenApps.reversed().map { pkg -> NoteApp(pkg, appLabel(context, pkg), counts[pkg], pkg !in muted) },
+            pickedOnly = switches.pickedOnly,
+            apps = noteApps(prefs.seenApps, switches, counts) { appLabel(context, it) },
             callsAllowed = CallWatcher.allowed(context),
             calls = prefs.calls,
             events = events,
@@ -166,13 +244,45 @@ fun WatchPage(onBack: () -> Unit) {
                 prefs.heartRateEvery = it
                 changed()
             },
+            advancedSleep = {
+                prefs.advancedSleep = it
+                changed()
+            },
+            alertHigh = {
+                prefs.alertHigh = it
+                changed()
+            },
+            alertLow = {
+                prefs.alertLow = it
+                changed()
+            },
+            spo2 = {
+                prefs.spo2Mode = it
+                changed()
+            },
+            stressAllDay = {
+                prefs.stressAllDay = it
+                changed()
+            },
+            alarm = { i, alarm ->
+                prefs.setAlarmEdits(AlarmEdits.from(watch.alarms.orEmpty(), prefs.alarmEdits).put(i, alarm))
+                changed()
+            },
+            removeAlarm = { i ->
+                prefs.setAlarmEdits(AlarmEdits.from(watch.alarms.orEmpty(), prefs.alarmEdits).remove(i))
+                changed()
+            },
             allowNotes = { runCatching { context.startActivity(WatchNotifications.settings(context)) }.also { changes++ } },
             notes = {
                 prefs.notifications = it
                 changes++
             },
+            pickedOnly = {
+                prefs.setPickedOnly(it)
+                changes++
+            },
             app = { pkg, on ->
-                prefs.setMuted(pkg, !on)
+                prefs.setApp(pkg, on)
                 changes++
             },
             allowCalls = { askCalls.launch(CallWatcher.PERMISSIONS) },
@@ -224,6 +334,45 @@ fun WatchContent(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> U
                     Segments(HEART_EVERY, v.heartEvery?.toString() ?: "", { a.heartEvery(it.toInt()) })
                 }
             }
+            if (v.advancedSleep != null || v.alertHigh != null || v.alertLow != null) {
+                item { Spacer(Modifier.height(8.dp)) }
+                item {
+                    RowsCard {
+                        listOfNotNull<@Composable () -> Unit>(
+                            v.advancedSleep?.let { on -> { SettingRow("Advanced sleep") { Toggle(on, a.advancedSleep) } } },
+                            v.alertHigh?.let { bpm -> { PickRow("High alert", bpm, alertChoices(HIGH_ALERTS, bpm), a.alertHigh) } },
+                            v.alertLow?.let { bpm -> { PickRow("Low alert", bpm, alertChoices(LOW_ALERTS, bpm), a.alertLow) } },
+                        ).forEachIndexed { i, row ->
+                            if (i > 0) RowDivider()
+                            row()
+                        }
+                    }
+                }
+            }
+            if (v.spo2 != null || v.stressAllDay != null) {
+                item { SectionTitle("Monitoring") }
+                item {
+                    RowsCard {
+                        listOfNotNull<@Composable () -> Unit>(
+                            v.spo2?.let { s ->
+                                {
+                                    // A watch with the plain switch has only off and all day.
+                                    if (s.modeChoice) PickRow("Blood oxygen", s.mode, spo2Choices(s), a.spo2, ::spo2Label)
+                                    else if (s.offersAllDay) SettingRow("Blood oxygen") { Toggle(s.mode == Spo2Config.ALL_DAY) { on -> a.spo2(if (on) Spo2Config.ALL_DAY else Spo2Config.OFF) } }
+                                }
+                            },
+                            v.stressAllDay?.let { on -> { SettingRow("Stress") { Toggle(on, a.stressAllDay) } } },
+                        ).forEachIndexed { i, row ->
+                            if (i > 0) RowDivider()
+                            row()
+                        }
+                    }
+                }
+            }
+            v.alarms?.let { alarms ->
+                item { SectionTitle("Alarms") }
+                item { AlarmsCard(alarms, v.maxAlarms, a) }
+            }
             item { SectionTitle("Notifications") }
             item {
                 RowsCard {
@@ -231,6 +380,8 @@ fun WatchContent(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> U
                         if (v.notesAllowed) Toggle(v.notes, a.notes) else SmallAction("Allow", onClick = a.allowNotes)
                     }
                     if (v.notesAllowed && v.notes) {
+                        RowDivider()
+                        SettingRow("Only apps I pick") { Toggle(v.pickedOnly, a.pickedOnly) }
                         v.apps.forEach { app ->
                             RowDivider(start = 60.dp)
                             SettingRow(app.label, app.today?.let { "$it today" }, leading = { AppDot(app.label) }) {
@@ -397,6 +548,34 @@ private fun Toggle(on: Boolean, set: (Boolean) -> Unit) {
     }, colors = SwitchDefaults.colors(checkedTrackColor = colors.accent))
 }
 
+/** A row whose value is picked from a menu, Mi Fitness's settings rows: the label, the value and a chevron. */
+@Composable
+private fun PickRow(label: String, current: Int, choices: List<Int>, set: (Int) -> Unit, name: (Int) -> String = ::alertLabel) {
+    // Shown as picked at once; the watch's own answer replaces it once the setting is sent.
+    var value by remember(current) { mutableIntStateOf(current) }
+    var open by remember { mutableStateOf(false) }
+    SettingRow(label, onClick = { open = true }) {
+        Box {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name(value), style = Type.label, color = if (value > 0) colors.text else colors.muted, maxLines = 1)
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), tint = colors.muted)
+            }
+            DropdownMenu(open, { open = false }, containerColor = colors.card2) {
+                choices.forEach { bpm ->
+                    DropdownMenuItem(
+                        text = { Text(name(bpm), style = Type.body, color = if (bpm == value) colors.accent else colors.text) },
+                        onClick = {
+                            open = false
+                            value = bpm
+                            set(bpm)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Which bonded watch, and its auth key (from Mi Fitness's log). */
 @SuppressLint("MissingPermission") // bonded devices need Nearby devices, which the scale already asked for
 @Composable
@@ -453,3 +632,106 @@ private fun SetUp(prefs: WatchPrefs, onSaved: () -> Unit) {
         }
     }
 }
+
+/** The watch's alarms: time, days and switch, Mi Fitness's alarm list; a tap edits one, "Add alarm" adds one while the watch has room. */
+@Composable
+private fun AlarmsCard(alarms: List<WatchAlarm>, max: Int, a: WatchActions) {
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    RowsCard {
+        alarms.forEachIndexed { i, alarm ->
+            if (i > 0) RowDivider()
+            AlarmRow(alarm, onClick = { editing = i }) { on -> a.alarm(i, alarm.copy(on = on)) }
+        }
+        if (alarms.size < max) {
+            if (alarms.isNotEmpty()) RowDivider()
+            SettingRow("Add alarm", labelColor = colors.accent, onClick = { adding = true })
+        }
+    }
+    val open = editing?.let { alarms.getOrNull(it) }
+    if (open != null || adding) {
+        val close = {
+            editing = null
+            adding = false
+        }
+        val at = editing
+        AlarmDialog(
+            open ?: WatchAlarm(hour = 7, minute = 0, days = 0b0011111),
+            onSave = {
+                a.alarm(at, it)
+                close()
+            },
+            onDelete = at?.let { i -> { a.removeAlarm(i); close() } },
+            onClose = close,
+        )
+    }
+}
+
+@Composable
+private fun AlarmRow(alarm: WatchAlarm, onClick: () -> Unit, set: (Boolean) -> Unit) {
+    SettingRow(alarmTime(alarm), alarmDays(alarm.days), labelColor = if (alarm.on) colors.text else colors.muted, onClick = onClick) {
+        Toggle(alarm.on, set)
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun AlarmDialog(start: WatchAlarm, onSave: (WatchAlarm) -> Unit, onDelete: (() -> Unit)?, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val time = androidx.compose.material3.rememberTimePickerState(start.hour, start.minute, android.text.format.DateFormat.is24HourFormat(context))
+    var days by remember { mutableIntStateOf(start.days) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        text = { AlarmEditor(time, days) { days = it } },
+        confirmButton = {
+            TextButton({ onSave(start.copy(hour = time.hour, minute = time.minute, days = days, on = true)) }) {
+                Text("Save", style = Type.cardTitle, color = colors.accent)
+            }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) TextButton(onDelete) { Text("Delete", style = Type.cardTitle, color = colors.bad) }
+                TextButton(onClose) { Text("Cancel", style = Type.cardTitle, color = colors.muted) }
+            }
+        },
+        containerColor = colors.card,
+    )
+}
+
+/** The alarm being edited: the clock, and a letter a weekday, none picked for once. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun AlarmEditor(time: androidx.compose.material3.TimePickerState, days: Int, setDays: (Int) -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        androidx.compose.material3.TimePicker(
+            time,
+            colors = androidx.compose.material3.TimePickerDefaults.colors(
+                clockDialColor = colors.card2,
+                selectorColor = colors.accent,
+                containerColor = colors.card,
+                periodSelectorBorderColor = colors.line,
+                timeSelectorSelectedContainerColor = colors.accent.copy(alpha = 0.22f),
+                timeSelectorSelectedContentColor = colors.text,
+                clockDialSelectedContentColor = colors.text,
+            ),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
+            WEEKDAY_LETTERS.forEachIndexed { i, letter ->
+                val bit = 1 shl i
+                val on = days and bit != 0
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(if (on) colors.accent else colors.card2)
+                        .clickable(onClickLabel = WEEKDAYS[i]) { setDays(days xor bit) },
+                    Alignment.Center,
+                ) {
+                    Text(letter, style = Type.label, color = if (on) androidx.compose.ui.graphics.Color.White else colors.muted)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(alarmDays(days), style = Type.small, color = colors.muted)
+    }
+}
+
+private val WEEKDAY_LETTERS = listOf("M", "T", "W", "T", "F", "S", "S")
+private val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")

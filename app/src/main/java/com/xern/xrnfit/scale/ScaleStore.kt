@@ -2,8 +2,12 @@ package com.xern.xrnfit.scale
 
 import android.content.Context
 import android.util.AtomicFile
+import com.xern.xrnfit.data.Weighing
 import com.xern.xrnfit.data.docJson
+import com.xern.xrnfit.data.epochOf
 import com.xern.xrnfit.data.fileLock
+import com.xern.xrnfit.health.SCALE_SOURCE
+import com.xern.xrnfit.watch.replaceWhole
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +77,39 @@ class ScaleQueue(context: Context) {
             throw e
         }
     }
+}
+
+/** A record to take off the hub: [id] under [source]. */
+@Serializable
+data class Deletion(val source: String, val id: String) {
+    /** xrnfit wrote it to Health Connect too, under the same id as its client id. */
+    val inHealthConnect: Boolean get() = source == SCALE_SOURCE
+}
+
+/** What deleting [w] takes, or null for a weighing without an id (from a hub before 2026-11-27). */
+fun deletionOf(w: Weighing): Deletion? = w.id?.takeIf { it.isNotEmpty() && w.source.isNotEmpty() }?.let { Deletion(w.source, it) }
+
+/** The weighing that is the last one once [deleted] is gone: the newest of the rest of [all]. */
+fun lastKept(deleted: Weighing, all: List<Weighing>): Weighing? =
+    all.filter { it.id != deleted.id || it.source != deleted.source }.maxByOrNull { epochOf(it.at) ?: 0L }
+
+/**
+ * Weighings deleted on the phone that the hub hasn't deleted yet, in a file, so one deleted
+ * offline still goes. The upload job empties it.
+ */
+class DeleteQueue(private val path: File) {
+    constructor(context: Context) : this(File(context.filesDir, "deletes.json"))
+
+    private val list = ListSerializer(Deletion.serializer())
+    private val lock = fileLock(path)
+
+    fun all(): List<Deletion> = synchronized(lock) { runCatching { docJson.decodeFromString(list, path.readText()) }.getOrDefault(emptyList()) }
+
+    fun add(d: Deletion) = synchronized(lock) { write(all().filter { it != d } + d) }
+
+    fun remove(done: Collection<Deletion>) = synchronized(lock) { write(all() - done.toSet()) }
+
+    private fun write(items: List<Deletion>) = replaceWhole(path, docJson.encodeToString(list, items).toByteArray())
 }
 
 /** Which scale is paired, and when it last weighed, so a scale still lit up isn't read twice. */

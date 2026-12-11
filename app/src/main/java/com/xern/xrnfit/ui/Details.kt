@@ -1,7 +1,10 @@
 package com.xern.xrnfit.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -9,8 +12,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -22,10 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.xern.xrnfit.data.SleepSession
+import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
 /** GET /api/v1/health/sleep */
@@ -64,17 +77,75 @@ internal fun OverflowMenu(items: List<Triple<String, Color, () -> Unit>>) {
     }
 }
 
-/** Earlier and later around the day, week or night shown. */
+/**
+ * Earlier and later around the day, week or night shown. With [onJump], the title opens a date
+ * picker at [at] (xrncal's jump to a date): any day up to today, and the page goes to the day,
+ * week, month or year that holds it.
+ */
 @Composable
-internal fun DayStepper(label: String, step: (Long) -> Unit, canForward: Boolean) {
+internal fun DayStepper(label: String, step: (Long) -> Unit, canForward: Boolean, at: LocalDate? = null, onJump: ((LocalDate) -> Unit)? = null) {
+    var picking by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         IconButton({ step(-1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Earlier", tint = colors.text) }
-        Text(label, Modifier.weight(1f), style = Type.cardTitle, color = colors.text, textAlign = TextAlign.Center)
+        Box(Modifier.weight(1f), Alignment.Center) {
+            if (onJump == null) {
+                Text(label, Modifier.fillMaxWidth(), style = Type.cardTitle, color = colors.text, textAlign = TextAlign.Center)
+            } else {
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Go to a date") { picking = true }.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = Type.cardTitle, color = colors.text, maxLines = 1)
+                    Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(20.dp), tint = colors.muted)
+                }
+            }
+        }
         IconButton({ step(1) }, enabled = canForward) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Later", tint = if (canForward) colors.text else colors.faint)
         }
     }
+    if (picking && onJump != null) JumpPicker(at ?: LocalDate.now(), LocalDate.now(), { picking = false }, onJump)
 }
+
+/** A date picker for any day up to [today], starting at [at]. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun JumpPicker(at: LocalDate, today: LocalDate, close: () -> Unit, pick: (LocalDate) -> Unit) {
+    val last = today.toEpochDay() * DAY_MS
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = minOf(at, today).toEpochDay() * DAY_MS,
+        yearRange = FIRST_YEAR..today.year,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
+            override fun isSelectableYear(year: Int) = year <= today.year
+        },
+    )
+    val pickerColors = DatePickerDefaults.colors(
+        containerColor = colors.card,
+        selectedDayContainerColor = colors.accent,
+        todayDateBorderColor = colors.accent,
+        todayContentColor = colors.accent,
+        selectedYearContainerColor = colors.accent,
+    )
+    DatePickerDialog(
+        onDismissRequest = close,
+        confirmButton = {
+            TextButton({
+                state.selectedDateMillis?.let { pick(LocalDate.ofEpochDay(Math.floorDiv(it, DAY_MS))) }
+                close()
+            }, enabled = state.selectedDateMillis != null) { Text("Go", style = Type.cardTitle, color = colors.accent) }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel", style = Type.cardTitle, color = colors.muted) } },
+        colors = pickerColors,
+    ) {
+        DatePicker(state, title = null, showModeToggle = true, colors = pickerColors)
+    }
+}
+
+private const val DAY_MS = 86_400_000L
+
+/** The earliest year a picker offers: before any history the hub holds. */
+private const val FIRST_YEAR = 2010
 
 @Composable
 fun Detail(metric: Metric, onBack: () -> Unit, weighIn: (() -> Unit)? = null) {

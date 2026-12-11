@@ -29,7 +29,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -109,8 +109,10 @@ fun WeighInSheet(onClose: (Weighed?) -> Unit) {
             ScaleState.watched = false
         }
     }
-    val sheet = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
+    val sheet = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        // No half-open stop: what rememberModalBottomSheetState(skipPartiallyExpanded = true) gave.
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         confirmValueChange = { it != SheetValue.Hidden || ScaleState.flow.value !is ScaleNow.Held },
     )
     val lastKg = remember(state) { ScalePrefs(context).lastKg }
