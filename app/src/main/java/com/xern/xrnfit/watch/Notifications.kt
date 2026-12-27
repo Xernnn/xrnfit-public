@@ -1,10 +1,12 @@
 /*
  * The phone's notifications on the watch, after Gadgetbridge's NotificationListener and
- * XiaomiNotificationService (AGPL-3.0, commit 3c30da0), with Gadgetbridge's default rules and none
- * of its per-app settings: no ongoing, silent, media or group-summary notifications, none of
- * xrnfit's own, no repeats, and nothing while the phone's screen is on (it's in your hand).
+ * XiaomiNotificationService (AGPL-3.0, commit 3c30da0), with Gadgetbridge's default rules and only
+ * a switch for each app and each of its kinds ([NoteKinds]): no ongoing, silent, media or
+ * group-summary notifications, none of xrnfit's own, no repeats, and nothing while the phone's
+ * screen is on (it's in your hand).
  * A notification removed on the phone goes from the watch too, and one dismissed on the watch goes
- * from the phone; "Open on phone" on the watch opens it.
+ * from the phone; "Open on phone" on the watch opens it. While the watch is away the last few wait
+ * for it ([Outbox]).
  */
 package com.xern.xrnfit.watch
 
@@ -45,7 +47,7 @@ data class NoteFacts(
     val whenMs: Long,
     val lastWhenMs: Long?,
     val hasText: Boolean,
-    /** Switched off for this app on the Watch page, or not switched on while only picked apps go ([AppSwitches.on]). */
+    /** Switched off on the Watch page, the app or this kind of its notifications, or not switched on while only picked apps go ([kindMuted]). */
     val muted: Boolean = false,
 )
 
@@ -145,7 +147,7 @@ class WatchNotifications : NotificationListenerService() {
     private val recentPackages = ArrayDeque<String>()
     private val lastWhen = HashMap<String, Long>()
 
-    /** The day's counts and the Watch page's log, written one at a time off the main thread. */
+    /** Kinds seen, and apps seen but not picked, written one at a time off the main thread; the service counts what reaches the watch. */
     private val disk = Executors.newSingleThreadExecutor()
 
     override fun onListenerConnected() {
@@ -163,8 +165,9 @@ class WatchNotifications : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val prefs = WatchPrefs(this)
-        if (!prefs.notifications || WatchState.flow.value.status != WatchNow.Status.CONNECTED) {
-            Log.d(TAG, "not for the watch: ${sbn.packageName} (switched off or not connected)")
+        // Not only while connected: one that comes while the watch is away waits for it ([Outbox]).
+        if (!prefs.notifications || !prefs.ready) {
+            Log.d(TAG, "not for the watch: ${sbn.packageName} (switched off or no watch)")
             return
         }
         val n = sbn.notification
@@ -173,8 +176,9 @@ class WatchNotifications : NotificationListenerService() {
         val body = clean(extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
         val switches = prefs.switches
         val ranking = Ranking()
-        val importance = if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT
-        val facts = NoteFacts(
+        val ranked = currentRanking?.getRanking(sbn.key, ranking) == true
+        val importance = if (ranked) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT
+        val seen = NoteFacts(
             packageName = sbn.packageName,
             own = sbn.packageName == packageName,
             ongoing = sbn.isOngoing || n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0,
@@ -186,10 +190,15 @@ class WatchNotifications : NotificationListenerService() {
             whenMs = n.`when`,
             lastWhenMs = lastWhen[sbn.packageName],
             hasText = title.isNotEmpty() || body.isNotEmpty(),
-            muted = !switches.on(sbn.packageName),
         )
+        // Ongoing ones update every second: their kind isn't looked up.
+        val channel = if (ranked) ranking.channel else null
+        val kind = if (showsKind(seen)) kindOf(channel?.id ?: n.channelId, channel?.name, channel?.parentChannelId) else null
+        val kinds = if (kind != null) prefs.kinds else NoteKinds()
+        val facts = seen.copy(muted = kindMuted(seen, switches, kinds, kind?.id))
+        if (kind != null) sawKind(sbn, kind, kinds)
         if (!worthSending(facts)) {
-            if (waitsForPick(facts, switches)) runCatching { disk.execute { runCatching { WatchPrefs(this).sawUnpicked(sbn.packageName) } } }
+            if (waitsForPick(facts, switches)) onDisk(sbn.packageName) { it.sawUnpicked(sbn.packageName) }
             // Ongoing ones update every second (a VPN's, music's): not worth a line each.
             if (!facts.ongoing) Log.d(TAG, "not for the watch: ${sbn.packageName} $facts")
             return
@@ -215,15 +224,27 @@ class WatchNotifications : NotificationListenerService() {
                 ),
             ),
         )
-        val at = System.currentTimeMillis()
+    }
+
+    /** Keeps [kind] for the Watch page's list when it's new there or has a new name. */
+    private fun sawKind(sbn: StatusBarNotification, kind: SeenKind, kinds: NoteKinds) {
+        val known = kinds.of(sbn.packageName).firstOrNull { it.id == kind.id }
+        if (known != null && (kind.name == null && known.name != null || kind.name != null && kind.name == known.name)) return
+        onDisk(sbn.packageName) { it.sawKind(sbn.packageName, kind.id, kind.name ?: channelName(sbn, kind.id)) }
+    }
+
+    /** The name of a conversation's parent channel, which Android tells a companion app; null when it won't. */
+    private fun channelName(sbn: StatusBarNotification, id: String): String? =
+        runCatching { getNotificationChannels(sbn.packageName, sbn.user).firstOrNull { it.id == id } }.getOrNull()
+            ?.let { kindOf(id, it.name, null)?.name }
+
+    /** What the Watch page lists of [packageName], written off the main thread. */
+    private fun onDisk(packageName: String, write: (WatchPrefs) -> Unit) {
         runCatching {
             disk.execute {
-                runCatching {
-                    WatchPrefs(this).countSent(sbn.packageName)
-                    WatchLog(this).add(WatchEvent(at, WatchEvent.Kind.NOTIFICATION, "Notification", app ?: sbn.packageName))
-                }
+                runCatching { write(WatchPrefs(this)) }.onFailure { Log.w(TAG, "can't list $packageName: ${it.javaClass.simpleName}") }
             }
-        }
+        }.onFailure { Log.d(TAG, "the listener is going: ${it.javaClass.simpleName}") }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -241,7 +262,7 @@ class WatchNotifications : NotificationListenerService() {
     /** Dismissed on the watch: dismiss it on the phone too. */
     fun dismissedOnWatch(id: Int) {
         val key = onWatch.dismissedOnWatch(id) ?: return
-        runCatching { cancelNotification(key) }
+        runCatching { cancelNotification(key) }.onFailure { Log.i(TAG, "can't take the notification off the phone: ${it.javaClass.simpleName}") }
     }
 
     /** "Open on phone" on the watch: what tapping it on the phone does. */

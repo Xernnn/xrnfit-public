@@ -19,11 +19,14 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
@@ -43,6 +46,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -52,8 +57,10 @@ import com.xern.xrnfit.R
 import com.xern.xrnfit.scale.ScaleNow
 import com.xern.xrnfit.scale.ScaleService
 import com.xern.xrnfit.scale.ScaleState
+import com.xern.xrnfit.watch.WatchBus
 import java.util.Locale
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val TABS = listOf(
     Triple("health", "Health", Icons.Filled.MonitorHeart),
@@ -69,7 +76,7 @@ fun App() {
     val model: AppModel = viewModel()
     CompositionLocalProvider(LocalModel provides model) {
         Surface(Modifier.fillMaxSize(), color = colors.bg) {
-            if (model.session == null) SignIn() else Main()
+            if (!model.signedIn) SignIn() else Main()
         }
     }
 }
@@ -97,27 +104,43 @@ private fun Main() {
     LaunchedEffect(scale) {
         if (scale is ScaleNow.Measuring || scale is ScaleNow.Held) weighing = true
     }
+    // A sleep removed: a few seconds to take it back. Another removed meanwhile takes its place.
+    LaunchedEffect(model.undoable) {
+        val r = model.undoable ?: return@LaunchedEffect
+        val left = r.undoUntil - System.currentTimeMillis() - 500
+        val answer = withTimeoutOrNull(left.coerceAtLeast(0)) { snackbar.showSnackbar("Sleep removed", "Undo", duration = SnackbarDuration.Indefinite) }
+        if (answer == SnackbarResult.ActionPerformed) model.undoRemoval(r)
+    }
     // A notification's tab: Me, for an update that's ready.
     val landing by Landing.tab.collectAsState()
     LaunchedEffect(landing) {
         landing?.let {
             tab = it
-            open = null
+            // A recap's notification opens Steps, which takes the rest from Landing.
+            open = if (Landing.steps != null) Metric.STEPS.name else null
             Landing.done()
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Told as the app comes to the front, before the pages ask for anything, so their stale
+    // documents wait for the upload below instead of asking before it and again after.
+    DisposableEffect(lifecycle) {
+        val back = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.comingBack() }
+        lifecycle.addObserver(back)
+        onDispose { lifecycle.removeObserver(back) }
+    }
     // Each time xrnfit comes to the front: access may have changed in Health Connect, and an
     // upload with the app on screen always may read.
     LaunchedEffect(Unit) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // First, since the pages' stale documents wait for it.
+            model.uploadNow()
             model.refreshPermissions()
             // HyperOS turned Autostart off with the update: the first opening after one shows its row.
             if (model.takeUpdated() && model.autostartOff) {
                 tab = "devices"
                 open = null
             }
-            model.uploadNow()
             model.lookForUpdate()
         }
     }
@@ -125,14 +148,17 @@ private fun Main() {
         containerColor = colors.bg,
         bottomBar = { if (open == null) Tabs(tab) { tab = it } },
         snackbarHost = {
-            SnackbarHost(snackbar) { Snackbar(it, containerColor = colors.card2, contentColor = colors.text, shape = RoundedCornerShape(16.dp)) }
+            SnackbarHost(snackbar) { Snackbar(it, containerColor = colors.card2, contentColor = colors.text, actionColor = colors.accent, shape = RoundedCornerShape(16.dp)) }
         },
     ) { padding ->
         Box(Modifier.padding(padding)) {
             val metric = open?.let { name -> Metric.entries.firstOrNull { it.name == name } }
             when {
                 metric != null -> Detail(metric, { open = null }, weighIn)
-                open == WATCH -> WatchPage { open = null }
+                open == WATCH -> {
+                    WatchPageShown()
+                    WatchPage { open = null }
+                }
                 open == HUB -> HubPage { open = null }
                 tab == "health" -> HealthTab({ open = it.name }, weighIn) { tab = "devices" }
                 tab == "devices" -> DevicesTab({ open = WATCH }, { open = HUB }, weighIn)
@@ -149,6 +175,51 @@ private fun Main() {
     }
 }
 
+/**
+ * While the Watch page shows, the watch's measuring, alarms and faces are read when it connects, and
+ * once as it opens. Only while xrnfit is on screen ([ShownWhileStarted]): the page stays composed with
+ * the app in the background.
+ */
+@Composable
+private fun WatchPageShown() {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val shown = ShownWhileStarted(WatchBus::pageOpened, WatchBus::pageClosed)
+        lifecycle.addObserver(shown)
+        onDispose {
+            lifecycle.removeObserver(shown)
+            shown.leave()
+        }
+    }
+}
+
+/**
+ * Counts a page as showing only while the app is started, that is on screen: [opened] at ON_START
+ * (at once when added to a lifecycle already started), [closed] at ON_STOP and when the page goes
+ * ([leave]), each once.
+ */
+internal class ShownWhileStarted(private val opened: () -> Unit, private val closed: () -> Unit) : LifecycleEventObserver {
+    private var showing = false
+
+    override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+        when (event) {
+            Lifecycle.Event.ON_START -> if (!showing) {
+                showing = true
+                opened()
+            }
+            Lifecycle.Event.ON_STOP -> leave()
+            else -> Unit
+        }
+    }
+
+    fun leave() {
+        if (!showing) return
+        showing = false
+        closed()
+    }
+}
+
+/** The tabs, as icons without words: a tab's name is its icon's, for a screen reader. */
 @Composable
 private fun Tabs(current: String, pick: (String) -> Unit) {
     NavigationBar(containerColor = colors.bg, tonalElevation = 0.dp) {
@@ -156,14 +227,11 @@ private fun Tabs(current: String, pick: (String) -> Unit) {
             NavigationBarItem(
                 selected = current == id,
                 onClick = { pick(id) },
-                icon = { Icon(icon, null) },
-                label = { Text(label, style = Type.label) },
+                icon = { Icon(icon, label, Modifier.size(26.dp)) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = colors.accent,
-                    selectedTextColor = colors.accent,
                     indicatorColor = Color.Transparent,
                     unselectedIconColor = colors.muted,
-                    unselectedTextColor = colors.muted,
                 ),
             )
         }

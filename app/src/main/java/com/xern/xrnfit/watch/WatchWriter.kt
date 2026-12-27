@@ -37,8 +37,16 @@ class WatchWriter(
             earlier.mapNotNull { name -> archive.read(name)?.let { name to ActivityFile.parse(it) } }
         // Oldest file first: the watch sends a night again, longer, under the same record id, so
         // where two files give one record the later file's is written last, and is the one kept.
+        // A file whose records can't be made stays listed, and the round goes on without it.
         val fresh = files.sortedWith(compareBy({ it.first.substringBefore('_').toLongOrNull() ?: 0L }, { it.first }))
-            .map { (name, p) -> name to written.fresh(listOf(p), now) }
+            .mapNotNull { (name, p) ->
+                try {
+                    name to written.fresh(listOf(p), now)
+                } catch (e: IllegalArgumentException) {
+                    log("$name: records not made: ${e.message}")
+                    null
+                }
+            }
         val records = fresh.flatMap { it.second }
         val taken = Collections.newSetFromMap(IdentityHashMap<Record, Boolean>())
         var refused = false

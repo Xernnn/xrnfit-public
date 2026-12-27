@@ -71,7 +71,7 @@ fun stepTier(steps: Double?, goal: Int): StepTier {
 /** The tier above a day's, and the whole steps still to walk to reach it. */
 data class ToNext(val tier: StepTier, val steps: Long)
 
-/** What a day of [steps] still needs for the next tier ("1,840 to Gold"); null once it is master. */
+/** What a day of [steps] still needs for the next tier; null once it is master. */
 fun toNextTier(steps: Double?, goal: Int): ToNext? {
     val s = steps?.takeIf { it.isFinite() && it > 0 } ?: 0.0
     val now = stepTier(s, goal)
@@ -81,16 +81,18 @@ fun toNextTier(steps: Double?, goal: Int): ToNext? {
     return ToNext(next, need)
 }
 
-/** A tier's name: "Gold", "Master"; a day under the goal is "None". */
-fun tierWord(tier: StepTier): String = if (tier == StepTier.UNDER) "None" else tier.name.lowercase().replaceFirstChar { it.uppercase() }
+/** How many goals a tier starts at, as the screens say it in place of a name: "2× goal", "1.5× goal"; under it, "under goal". */
+fun tierTimes(tier: StepTier): String =
+    if (tier == StepTier.UNDER) "under goal" else "${String.format(java.util.Locale.ENGLISH, "%.1f", timesOf(tier)).removeSuffix(".0")}× goal"
 
 /**
- * What a day (or an average day) of [steps] still needs, in words: "1,840 to Gold"; a master day,
- * with no tier above, how many goals it walked: "3.2× goal".
+ * What a day (or an average day) of [steps] still needs, without naming the tier: "1,840 to", and the
+ * screen puts the next tier's medal after it. A master day, with no tier above, says how many goals it
+ * walked: "3.2× goal". Tiers are shown by colour only, never by name.
  */
 fun toNextText(steps: Double?, goal: Int): String {
     val next = toNextTier(steps, goal) ?: return String.format(java.util.Locale.ENGLISH, "%.1f× goal", (steps ?: 0.0) / goal.coerceAtLeast(1))
-    return "${count(next.steps.toDouble())} to ${tierWord(next.tier)}"
+    return "${count(next.steps.toDouble())} to"
 }
 
 /** Only a gold, diamond or master day gets a tick, on a ring or over a bar; bronze and silver show their colour alone. */

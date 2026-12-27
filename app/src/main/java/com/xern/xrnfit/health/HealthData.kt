@@ -20,6 +20,9 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Mass
+import com.xern.xrnfit.sync.RemovedSleep
+import com.xern.xrnfit.sync.RemovedSleeps
+import com.xern.xrnfit.sync.StepRow
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.reflect.KClass
@@ -30,6 +33,12 @@ import kotlin.reflect.KClass
  * uploader read everything again, so nothing written meanwhile is missed.
  */
 const val HUB_TAKES_ACTIVITY = true
+
+/**
+ * What Health Connect had of a removed sleep: the [ids] the hub may know it by, and the real ones that
+ * [grown] from the same start, which the hub's deletion by that start may have taken too.
+ */
+class SleepsFound(val ids: List<String>, val grown: List<Record>)
 
 /** The phone's Health Connect, as xrnfit uses it: read what goes to the hub, write weighings and the watch's data. */
 class HealthData(private val context: Context) {
@@ -53,6 +62,75 @@ class HealthData(private val context: Context) {
     suspend fun readAll(kind: String, since: Instant, readable: Set<String>, each: suspend (List<Record>) -> Unit) {
         val type = KINDS[kind] ?: return
         readKind(type, TimeRangeFilter.after(since), readable, each)
+    }
+
+    /** The step records from [from] on, those xrnfit wrote among them, by the hub's names for who wrote them. */
+    suspend fun stepRows(from: Instant): List<StepRow> {
+        val rows = ArrayList<StepRow>()
+        readKind(StepsRecord::class, TimeRangeFilter.after(from), READ) { page ->
+            page.filterIsInstance<StepsRecord>().mapNotNullTo(rows) { r ->
+                val by = r.metadata.dataOrigin.packageName
+                sourceOf(by, context.packageName)?.let { StepRow(it, by, r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.count) }
+            }
+        }
+        return rows
+    }
+
+    /**
+     * Reads the markers [removeSleep] left into [list], once after an install: uninstalling takes the
+     * app's files, not what it wrote to Health Connect. Nothing until sleep may be read.
+     */
+    suspend fun seedRemoved(list: RemovedSleeps) {
+        if (list.seeded || !available || SLEEP_READ !in granted()) return
+        val found = ArrayList<RemovedSleep>()
+        readKind(SleepSessionRecord::class, TimeRangeFilter.after(Instant.now().minusSeconds(MARKERS_S)), READ) { page ->
+            page.filter(::isMarker).mapNotNullTo(found) { RemovedSleep.ofNote((it as SleepSessionRecord).notes) }
+        }
+        list.seed(found)
+    }
+
+    /** Whether [record] is only [removeSleep]'s marker. */
+    fun isMarker(record: Record): Boolean =
+        record is SleepSessionRecord && record.metadata.dataOrigin.packageName == context.packageName && RemovedSleep.isNote(record.notes)
+
+    /**
+     * Takes [r] out of Health Connect if xrnfit wrote it (another app's record can't be touched),
+     * leaving a marker that outlives a reinstall: a minute awake at its start, whose note says what
+     * was removed. Null when sleep can't be read.
+     */
+    suspend fun removeSleep(r: RemovedSleep): SleepsFound? {
+        val allowed = granted()
+        if (SLEEP_READ !in allowed) return null
+        val start = Instant.ofEpochMilli(r.start)
+        val mayWrite = HealthPermission.getWritePermission(SleepSessionRecord::class) in allowed
+        if (mayWrite) {
+            val zone = ZoneId.systemDefault().rules.getOffset(start)
+            val end = start.plusSeconds(60)
+            client.insertRecords(
+                listOf(
+                    SleepSessionRecord(
+                        start, zone, end, zone,
+                        metadata = Metadata.manualEntry("xw-gone-${r.start / 60_000}-${r.source}", 1), notes = r.note,
+                        stages = listOf(SleepSessionRecord.Stage(start, end, SleepSessionRecord.STAGE_TYPE_AWAKE)),
+                    ),
+                ),
+            )
+        }
+        val found = ArrayList<SleepSessionRecord>()
+        val grown = ArrayList<Record>()
+        val around = TimeRangeFilter.between(start.minusMillis(RemovedSleep.SAME_START_MS), Instant.ofEpochMilli(r.end + RemovedSleep.GROWTH_MS + 1))
+        readKind(SleepSessionRecord::class, around, READ) { page ->
+            for (s in page.filterIsInstance<SleepSessionRecord>()) {
+                val source = sourceOf(s.metadata.dataOrigin.packageName, context.packageName)
+                if (isMarker(s) || source == null) continue
+                val from = s.startTime.toEpochMilli()
+                val to = s.endTime.toEpochMilli()
+                if (r.matches(source, from, to)) found += s else if (r.outgrown(source, from, to)) grown += s
+            }
+        }
+        val own = found.filter { it.metadata.dataOrigin.packageName == context.packageName }.map { it.metadata.id }
+        if (mayWrite && own.isNotEmpty()) client.deleteRecords(SleepSessionRecord::class, own, emptyList())
+        return SleepsFound(found.map { it.metadata.id }, grown)
     }
 
     private suspend fun <T : Record> readKind(
@@ -97,6 +175,8 @@ class HealthData(private val context: Context) {
     companion object {
         private const val PAGE = 1000
         private const val WRITE_CHUNK = 500
+        private const val MARKERS_S = 400L * 86_400
+        private val SLEEP_READ = HealthPermission.getReadPermission(SleepSessionRecord::class)
 
         /** The kinds a full read for the hub takes, in order, by the names their cursors are kept under. */
         val KINDS: Map<String, KClass<out Record>> = linkedMapOf(

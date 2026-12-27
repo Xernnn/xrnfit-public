@@ -1,6 +1,7 @@
 package com.xern.xrnfit.ui
 
 import com.xern.xrnfit.watch.AppSwitches
+import com.xern.xrnfit.watch.NoteKinds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -43,5 +44,16 @@ class NoteAppsTest {
         assertEquals(listOf(false, true, true), apps.map { it.on })
     }
 
-    private fun noteApps(seen: List<String>, muted: Set<String>, label: (String) -> String) = noteApps(seen, AppSwitches(muted = muted), emptyMap(), label)
+    // Its other kinds may be rare: pushed out of the apps seen lately, it would take the switch with it.
+    @Test fun an_app_with_a_kind_switched_off_stays_listed_with_its_kinds_by_name() {
+        val kinds = NoteKinds().saw("org.example.shop", "o", "Orders").saw("org.example.shop", "p", "offers").set("org.example.shop", "p", false)
+        val shop = noteApps(listOf("org.example.chat"), AppSwitches(), emptyMap(), kinds) { label(it) }.single { it.pkg == "org.example.shop" }
+        assertEquals(listOf("offers", "Orders"), shop.kinds.map { it.label })
+        assertEquals(true, shop.on)
+        assertEquals("1 off", noteAppSub(shop))
+        assertEquals("3 today · 1 off", noteAppSub(shop.copy(today = 3)))
+        assertEquals(null, noteAppSub(shop.copy(kinds = emptyList())))
+    }
+
+    private fun noteApps(seen: List<String>, muted: Set<String>, label: (String) -> String) = noteApps(seen, AppSwitches(muted = muted), emptyMap(), label = label)
 }

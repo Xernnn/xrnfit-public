@@ -6,7 +6,8 @@
  * Opening: ask the version in V1 framing (5 s), start a V2 session, then the auth handshake.
  * After that, protobuf commands go encrypted on channel 1, and activity files come in chunks on
  * channel 5. Every DATA frame from the watch is acked at once; frames to it go through the
- * [SendWindow], resent after 10 s, and the link closes after three resends without an answer.
+ * [SendWindow], resent after 10 s, and the link closes after three resends without an answer, or
+ * after two requests in a row the watch didn't answer though it answers them ([request]).
  */
 package com.xern.xrnfit.watch.link
 
@@ -27,6 +28,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class LinkClosed(message: String) : IOException(message)
 
@@ -36,6 +39,11 @@ class WatchLink(
     private val scope: CoroutineScope,
     private val log: (String) -> Unit = {},
     private val resendMs: Long = V2.SEND_TIMEOUT_MS.toLong(),
+    /**
+     * The requests (type and subtype) the watch has answered, kept by the caller from one link to
+     * the next: only these count toward closing a link that stopped answering.
+     */
+    private val answered: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
 ) {
     private val lock = Any()
 
@@ -56,6 +64,12 @@ class WatchLink(
     private val sessionAnswer = CompletableDeferred<Unit>()
     private val waiting = HashMap<Pair<Int, Int>, CompletableDeferred<Command>>()
     private val requests = Mutex()
+
+    /** Requests in a row that went unanswered, of kinds the watch has answered before. */
+    private val unanswered = AtomicInteger()
+
+    /** The kinds of requests given up on: an answer to one that still comes shows the watch listens. */
+    private val givenUp: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     /** Ends when the link does, with the reason. */
     val closed = CompletableDeferred<Throwable>()
@@ -96,21 +110,40 @@ class WatchLink(
         log("authenticated (${confirmed.status ?: "no status"})")
     }
 
-    /** Sends [command] and waits for the watch's answer of the same type and subtype; [LinkClosed] if none comes. */
+    /**
+     * Sends [command] and waits for the watch's answer of the same type and subtype; [LinkClosed] if
+     * none comes. A watch can go on acknowledging frames while it answers nothing, and the resends
+     * never notice: so two requests in a row it doesn't answer close the link, and the service
+     * connects again. Only kinds it has answered before count, since some it never answers at all
+     * (the weather's places, maybe the SpO2 setting) and a request for one of those says nothing.
+     * An answer that comes after its request was given up on breaks the row as any answer does.
+     */
     suspend fun request(command: ByteArray, timeoutMs: Long = REQUEST_MS): Command = requests.withLock {
         val c = Command(command)
+        val kind = c.type shl 16 or c.subtype
         val answer = CompletableDeferred<Command>()
         synchronized(lock) { waiting[c.type to c.subtype] = answer }
-        try {
+        val got = try {
             send(command)
-            withTimeoutOrNull(timeoutMs) { answer.await() } ?: throw LinkClosed("no answer to ${c.type}/${c.subtype}")
+            withTimeoutOrNull(timeoutMs) { answer.await() }
         } finally {
             synchronized(lock) { waiting.remove(c.type to c.subtype) }
         }
+        if (got != null) {
+            answered += kind
+            unanswered.set(0)
+            return@withLock got
+        }
+        givenUp += kind
+        if (kind in answered && unanswered.incrementAndGet() >= UNANSWERED_IN_A_ROW) close(LinkClosed("the watch stopped answering"))
+        throw LinkClosed("no answer to ${c.type}/${c.subtype}")
     }
 
-    /** Sends [command] without waiting for an answer. Auth goes in the clear; the rest encrypted. */
-    fun send(command: ByteArray) {
+    /**
+     * Sends [command] without waiting for an answer. Auth goes in the clear; the rest encrypted.
+     * Returns the frame's place, for [delivered].
+     */
+    fun send(command: ByteArray): Long {
         val type = Command(command).type
         val k = keys
         val payload = if (type == 1 || k == null) {
@@ -118,9 +151,18 @@ class WatchLink(
         } else {
             V2.data(V2.CHANNEL_PROTOBUF, V2.ENCRYPTED, WatchCrypto.ctr(k.encrypt, command))
         }
-        writeInOrder { window.send(payload) }
+        var place = 0L
+        writeInOrder { window.send(payload).also { place = window.queued } }
         armResend(restart = false)
+        return place
     }
+
+    /**
+     * Whether the watch acknowledged the frame [send] gave [place] for. A frame unacknowledged when
+     * the link closed may never have reached the watch: a dead link takes frames for about 30 s of
+     * resends before it's given up on.
+     */
+    fun delivered(place: Long): Boolean = synchronized(lock) { window.delivered >= place }
 
     /** A part of an upload (an icon), on the data channel, in the clear as the watch takes it. */
     fun sendData(part: ByteArray) {
@@ -128,10 +170,29 @@ class WatchLink(
         armResend(restart = false)
     }
 
+    /**
+     * A part of a face's upload, sent only once nothing else is in flight, and returning only once
+     * the watch has acked it. The watch writes each part to its storage before acking, about a
+     * second a part; with several in flight it closes the link and keeps half a face, which
+     * restarts it when picked (Gadgetbridge PR 7456), so a face goes one part at a time. A link that
+     * closes ends it at once: what was in flight then is never acked.
+     */
+    suspend fun sendDataPaced(part: ByteArray, timeoutMs: Long = PART_MS) {
+        suspend fun settled() = withTimeoutOrNull(timeoutMs) {
+            while (synchronized(lock) { window.hasInFlight } && !closed.isCompleted) delay(PACE_POLL_MS)
+        } != null
+        if (!settled()) throw LinkClosed("the watch is still busy")
+        if (closed.isCompleted) throw LinkClosed("closed during the upload")
+        sendData(part)
+        if (!settled()) throw LinkClosed("no ack for a face part")
+        if (closed.isCompleted) throw LinkClosed("closed during the upload")
+    }
+
     fun close(reason: Throwable = LinkClosed("closed")) {
         if (!closed.complete(reason)) return
-        runCatching { input.close() }
-        runCatching { output.close() }
+        // Closing is all that's left to do with them; a stream that fails to close is gone already.
+        runCatching { input.close() }.onFailure { log("closing the input: ${it.javaClass.simpleName}") }
+        runCatching { output.close() }.onFailure { log("closing the output: ${it.javaClass.simpleName}") }
         resend?.cancel()
         reader?.cancel()
         activity.close()
@@ -276,12 +337,25 @@ class WatchLink(
             return log("unreadable command: ${e.message}")
         }
         val waiter = synchronized(lock) { waiting.remove(c.type to c.subtype) }
-        if (waiter != null) waiter.complete(c) else _events.tryEmit(c)
+        if (waiter != null) {
+            waiter.complete(c)
+            return
+        }
+        // The answer to a request given up on: late, but the watch is listening.
+        if (givenUp.remove(c.type shl 16 or c.subtype)) unanswered.set(0)
+        _events.tryEmit(c)
     }
 
     private companion object {
         const val VERSION_MS = 5_000L
         const val REQUEST_MS = 10_000L
+
+        /** Unanswered requests in a row that close the link ([request]). */
+        const val UNANSWERED_IN_A_ROW = 2
+
+        /** How long a face part may take to be acked; the watch takes about a second for one. */
+        const val PART_MS = 15_000L
+        const val PACE_POLL_MS = 20L
     }
 }
 

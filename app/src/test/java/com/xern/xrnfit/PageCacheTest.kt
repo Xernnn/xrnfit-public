@@ -25,6 +25,17 @@ class PageCacheTest {
         assertNull(PageCache(File(dir, "pages")).read("api/v1/health"))
     }
 
+    @Test fun an_answers_time_lasts_until_the_app_is_updated_and_the_answer_stays() {
+        PageCache(File(dir, "pages"), version = 41).write(path, "{}", at = 1_000L)
+        assertEquals(1_000L, PageCache(File(dir, "pages"), version = 41).fetchedAt(path))
+        val updated = PageCache(File(dir, "pages"), version = 42)
+        assertEquals(0L, updated.fetchedAt(path))
+        assertEquals("{}", updated.read(path))
+        updated.write("api/v1/health", "{}", at = 2_000L)
+        assertEquals(2_000L, PageCache(File(dir, "pages"), version = 42).fetchedAt("api/v1/health"))
+        assertEquals(0L, PageCache(File(dir, "pages"), version = 42).fetchedAt(path))
+    }
+
     @Test fun it_keeps_the_newest_answers_and_signing_out_clears_them() {
         val cache = PageCache(File(dir, "pages"), keep = 3)
         (1..5).forEach { i ->

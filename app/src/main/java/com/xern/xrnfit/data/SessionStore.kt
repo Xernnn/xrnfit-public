@@ -17,7 +17,51 @@ data class Session(val address: String, val user: String, val cookie: String, va
     fun isOld(nowMs: Long): Boolean = token == null && nowMs - madeAt >= RENEW_AFTER_MS
 }
 
-/** Where this phone keeps its sign-in, sealed. The password itself is never stored. */
+/**
+ * Whether signing in to [address] as [user] is to another hub or account than the last one kept
+ * ([lastAddress], [lastUser]): what's kept of the last one (its documents, the stress it was sent)
+ * mustn't stand for the new one's. A device login may come without a name: not the same then.
+ */
+fun otherAccount(lastAddress: String?, lastUser: String?, address: String, user: String): Boolean =
+    lastAddress != address || lastUser != user
+
+/**
+ * A value opened once and then kept in memory, until [set] or [forget] replaces it. A failed open
+ * (null from [open] while [stored] says there is something) isn't kept, so the next asks again.
+ */
+class OpenedOnce<T : Any>(private val stored: () -> Boolean, private val open: () -> T?) {
+    private var held: T? = null
+    private var known = false
+
+    @Synchronized
+    fun get(): T? {
+        if (known) return held
+        val value = open()
+        if (value != null || !stored()) {
+            held = value
+            known = true
+        }
+        return value
+    }
+
+    @Synchronized
+    fun set(value: T?) {
+        held = value
+        known = true
+    }
+
+    @Synchronized
+    fun forget() {
+        held = null
+        known = false
+    }
+}
+
+/**
+ * Where this phone keeps its sign-in, sealed. The password itself is never stored. It is opened
+ * once a process, off the main thread, and kept in memory ([OpenedOnce]): the keystore's decryption
+ * isn't cheap, and the uploader, Moments and the updater each ask for it.
+ */
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
@@ -27,7 +71,10 @@ class SessionStore(context: Context) {
     /** Whether a sign-in is kept, without opening it. */
     val signedIn: Boolean get() = prefs.contains(COOKIE) || prefs.contains(TOKEN)
 
-    fun load(): Session? {
+    /** The sign-in, opened the first time and kept in memory after; never on the main thread the first time. */
+    fun load(): Session? = opened(this).get()
+
+    private fun open(): Session? {
         val address = lastAddress ?: return null
         val user = lastUser ?: return null
         prefs.getString(TOKEN, null)?.let { sealed ->
@@ -46,14 +93,23 @@ class SessionStore(context: Context) {
             .putLong(MADE_AT, session.madeAt)
         if (session.token != null) edit.putString(TOKEN, Sealed.seal(session.token)).remove(COOKIE) else edit.putString(COOKIE, Sealed.seal(session.cookie)).remove(TOKEN)
         edit.apply()
+        opened(this).set(session)
     }
 
     /** Forgets the session or the device login, keeping the address and name, so signing back in is only the password or the login. */
     fun forgetCookie() {
         prefs.edit().remove(COOKIE).remove(TOKEN).remove(MADE_AT).apply()
+        opened(this).set(null)
     }
 
     private companion object {
+        @Volatile private var one: OpenedOnce<Session>? = null
+
+        /** The process's one copy: every SessionStore reads the same file. */
+        fun opened(store: SessionStore): OpenedOnce<Session> = one ?: synchronized(this) {
+            one ?: OpenedOnce({ store.signedIn }, store::open).also { one = it }
+        }
+
         const val ADDRESS = "address"
         const val USER = "user"
         const val COOKIE = "cookie"

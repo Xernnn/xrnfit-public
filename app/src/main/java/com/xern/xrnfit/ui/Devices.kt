@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ import com.xern.xrnfit.data.BatterySaver
 import com.xern.xrnfit.data.OemAutostart
 import com.xern.xrnfit.health.HealthData
 import com.xern.xrnfit.scale.Pairing
+import com.xern.xrnfit.watch.WatchAssociation
 import com.xern.xrnfit.scale.ScalePrefs
 import com.xern.xrnfit.sync.Uploader
 import com.xern.xrnfit.watch.WatchNow
@@ -106,6 +108,8 @@ data class DevicesView(
     val autostartOff: Boolean = false,
     /** Android saves battery on xrnfit: HyperOS's battery saver isn't on "No restrictions". */
     val batteryRestricted: Boolean = false,
+    /** The watch is set up but not xrnfit's companion device. */
+    val watchUnlinked: Boolean = false,
 )
 
 @Composable
@@ -135,6 +139,13 @@ fun DevicesTab(openWatch: () -> Unit = {}, openHub: () -> Unit = {}, weighIn: ((
         )
     }
     val nearby = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { pair() }
+    val linkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { model.watchAssociationChanged() }
+    fun linkWatch() = WatchAssociation.start(
+        context,
+        onPending = { linkLauncher.launch(IntentSenderRequest.Builder(it).build()) },
+        onDone = model::watchAssociationChanged,
+        onFailed = { model.watchAssociationChanged() },
+    )
     val prefs = ScalePrefs(context)
     val watch by WatchState.flow.collectAsState()
     val watchPrefs = remember(watch) { WatchPrefs(context) }
@@ -158,7 +169,10 @@ fun DevicesTab(openWatch: () -> Unit = {}, openHub: () -> Unit = {}, weighIn: ((
         sentToday = remember(model.uploads, model.uploading) { Uploader(context).sentToday() },
         autostartOff = model.autostartOff,
         batteryRestricted = model.batteryRestricted,
+        watchUnlinked = model.watchUnlinked,
     )
+    // Set up or forgotten on the Watch page: the row comes or goes.
+    LaunchedEffect(view.watchReady) { model.watchAssociationChanged() }
     DevicesContent(
         view,
         weighIn = weighIn ?: {},
@@ -168,6 +182,7 @@ fun DevicesTab(openWatch: () -> Unit = {}, openHub: () -> Unit = {}, weighIn: ((
         openHealthConnect = { runCatching { context.startActivity(HealthConnectClient.getHealthConnectManageDataIntent(context)) } },
         openAutostart = { runCatching { OemAutostart.open(context) } },
         openBatterySaver = { runCatching { BatterySaver.open(context) } },
+        linkWatch = ::linkWatch,
         onRefresh = {
             model.syncWatch()
             model.uploadNow()
@@ -187,12 +202,13 @@ fun DevicesContent(
     openHealthConnect: () -> Unit = {},
     openAutostart: () -> Unit = {},
     openBatterySaver: () -> Unit = {},
+    linkWatch: () -> Unit = {},
     onRefresh: () -> Unit = {},
     openWatch: () -> Unit = {},
     openHub: () -> Unit = {},
 ) {
     Page(v.uploading, onRefresh) {
-        item { PageTitle("Devices") }
+        item { PageTitle("Devices", tile = true) }
         item { WatchCard(v, openWatch) }
         item { ScaleCard(v, weighIn, pair, forgetScale) }
         item { HubCard(v, openHub) }
@@ -213,6 +229,11 @@ fun DevicesContent(
                 if (v.batteryRestricted) {
                     SettingRow("Battery saver", leading = { StatusDot(ok = false, warn = true) }) {
                         SmallAction("Allow", onClick = openBatterySaver)
+                    }
+                }
+                if (v.watchUnlinked) {
+                    SettingRow("Watch companion", leading = { StatusDot(ok = false, warn = true) }) {
+                        SmallAction("Allow", onClick = linkWatch)
                     }
                 }
             }
@@ -371,8 +392,8 @@ fun HubPage(onBack: () -> Unit) {
     val context = LocalContext.current
     HubContent(
         HubView(
-            host = model.session?.address?.let { runCatching { URI(it).host }.getOrNull() }.orEmpty(),
-            user = model.session?.user.orEmpty(),
+            host = runCatching { URI(model.address).host }.getOrNull().orEmpty(),
+            user = model.user,
             uploading = model.uploading,
             lastUpload = model.lastUpload.takeIf { it > 0 }?.let(::ago),
             problem = model.uploadNote?.takeUnless(Uploader::fine),

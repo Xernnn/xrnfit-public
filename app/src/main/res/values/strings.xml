@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">xrnfit</string>
+    <string name="widget_steps">Steps ring</string>
+    <string name="widget_steps_count">Steps and week</string>
+    <string name="widget_steps_week">Steps ring and week</string>
+    <string name="widget_steps_count_week">Steps and week rings</string>
 </resources>

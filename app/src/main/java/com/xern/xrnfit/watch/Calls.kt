@@ -45,7 +45,8 @@ class CallWatcher(private val context: Context) {
 
     @Synchronized
     fun stop() {
-        runCatching { context.unregisterReceiver(receiver) }
+        // Never registered without the phone permission: nothing to undo then.
+        runCatching { context.unregisterReceiver(receiver) }.onFailure { Log.d(TAG, "calls weren't being followed") }
         started = false
     }
 
@@ -116,6 +117,7 @@ class CallWatcher(private val context: Context) {
         val mode = savedRinger ?: return
         savedRinger = null
         runCatching { context.getSystemService(AudioManager::class.java)?.ringerMode = mode }
+            .onFailure { Log.w(TAG, "can't put the ringer back: ${it.javaClass.simpleName}") }
     }
 
     companion object {

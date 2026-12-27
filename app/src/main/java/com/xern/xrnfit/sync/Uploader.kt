@@ -6,8 +6,10 @@ import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.records.Record
 import com.xern.xrnfit.data.Hub
+import com.xern.xrnfit.data.HubDocs
 import com.xern.xrnfit.data.HubProblem
 import com.xern.xrnfit.data.NotReached
+import com.xern.xrnfit.data.Refused
 import com.xern.xrnfit.data.Session
 import com.xern.xrnfit.data.SessionStore
 import com.xern.xrnfit.data.SignedOut
@@ -29,6 +31,7 @@ import com.xern.xrnfit.scale.DeleteQueue
 import com.xern.xrnfit.scale.Deletion
 import com.xern.xrnfit.scale.ScaleQueue
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.health.connect.client.records.WeightRecord
@@ -60,6 +63,7 @@ sealed interface Outcome {
 class Uploader(private val context: Context) {
     private val prefs = context.getSharedPreferences("upload", Context.MODE_PRIVATE)
     private val health = HealthData(context)
+    private val removed = RemovedSleeps(context)
 
     suspend fun run(): Outcome = lock.withLock { runLocked() }
 
@@ -68,24 +72,14 @@ class Uploader(private val context: Context) {
         val session = store.load() ?: return note(Outcome.NotSignedIn)
         val hub = Hub(session.address, session.cookie, session.token)
         val sender = Sender({ hub.post("api/health", it) })
-        val outcome = try {
-            var sent = sendDeletions(sender) + sendWeighings(sender) + sendStress(sender)
-            sent += sendHealthConnect(sender) ?: return note(blockedReason())
-            Outcome.Done(sent)
-        } catch (_: SignedOut) {
-            store.forgetCookie()
-            Outcome.LoginRefused
-        } catch (e: NotReached) {
-            Outcome.Failed(e.message ?: "", retry = false)
-        } catch (e: SecurityException) {
-            Log.i(TAG, "Health Connect said no: ${e.message}")
-            Outcome.NeedsOpening
-        } catch (e: HubProblem) {
-            Outcome.Failed(e.message ?: "The hub didn't answer")
-        } catch (e: Exception) {
-            Log.w(TAG, "upload stopped: ${e.javaClass.simpleName}")
-            Outcome.Failed("Something went wrong (${e.javaClass.simpleName})")
-        }
+        val outcome = upload(
+            sender,
+            HubDocs.of(context),
+            direct = { sendDeletions(sender) + sendRemovals(sender, removed, System.currentTimeMillis(), { Log.i(TAG, it) }) { hub.post("api/health/delete", it) } + sendWeighings(sender) + sendStress(sender) },
+            healthConnect = { sendHealthConnect(sender) },
+            blocked = { blockedReason() },
+        )
+        if (outcome == Outcome.LoginRefused) store.forgetCookie()
         if (outcome is Outcome.Done) renewIfOld(store, session, hub)
         return note(outcome)
     }
@@ -115,14 +109,23 @@ class Uploader(private val context: Context) {
         return sent
     }
 
-    /** The watch's stress, which Health Connect has no kind for, goes straight to the hub too. */
+    /**
+     * The watch's stress, which Health Connect has no kind for, goes straight to the hub too. The
+     * watch's file for today comes every round, so its hours are queued again and again as they
+     * were: one the hub already has as it is comes off the queue without going again.
+     */
     private fun sendStress(sender: Sender): Sent {
         val queue = StressQueue(context)
         val waiting = queue.all()
         if (waiting.isEmpty()) return Sent()
-        val sent = sender.send(WATCH_SOURCE, waiting)
-        queue.removeSent(waiting)
-        tally(waiting)
+        val prints = StressPrints.parse(prefs.getString(STRESS_SENT, null))
+        val fresh = StressPrints.unsent(waiting, prints)
+        if (fresh.size < waiting.size) queue.removeSent(waiting - fresh.toSet())
+        if (fresh.isEmpty()) return Sent()
+        val sent = sender.send(WATCH_SOURCE, fresh)
+        queue.removeSent(fresh)
+        prefs.edit().putString(STRESS_SENT, StressPrints.format(StressPrints.add(prints, fresh))).apply()
+        tally(fresh)
         return sent
     }
 
@@ -131,8 +134,38 @@ class Uploader(private val context: Context) {
         if (!health.available) return null
         val readable = health.granted() intersect HealthData.READ
         if (readable.isEmpty()) return null
+        val sent = try {
+            health.seedRemoved(removed)
+            removeSleeps(sender)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            throw e // can't be read now, as below
+        } catch (e: HubProblem) {
+            throw e
+        } catch (e: Exception) {
+            // Tried again next time; the rest must not wait for it.
+            Log.w(TAG, "removed sleeps: ${e.javaClass.simpleName}: ${e.message}")
+            Sent()
+        }
         val token = prefs.getString(TOKEN, null)
-        return if (token == null) firstLook(sender, readable, FIRST_LOOK_DAYS) else since(sender, readable, token)
+        return sent + if (token == null) firstLook(sender, readable, FIRST_LOOK_DAYS) else since(sender, readable, token)
+    }
+
+    /**
+     * The removed sleeps go from Health Connect, and from the hub by their records' ids too, in case
+     * its times differ by a moment. A night that grew from the same start while Undo showed may have
+     * gone from the hub with it, so it is sent again.
+     */
+    private suspend fun removeSleeps(sender: Sender): Sent {
+        var sent = Sent()
+        for (r in removed.settled(System.currentTimeMillis()).filter { !it.health }) {
+            val was = health.removeSleep(r) ?: return sent
+            if (was.ids.isNotEmpty()) sent += sender.send(r.source, emptyList(), was.ids)
+            sent += sendRecords(sender, was.grown)
+            removed.goneFromHealth(r)
+        }
+        return sent
     }
 
     /**
@@ -190,13 +223,16 @@ class Uploader(private val context: Context) {
 
     private fun sendRecords(sender: Sender, records: List<Record>): Sent {
         var sent = Sent()
+        val gone = removed.settled(System.currentTimeMillis())
         val bySource = mutableMapOf<String, MutableList<Up>>()
         for (record in records) {
+            if (health.isMarker(record)) continue
             val source = sourceOf(record.metadata.dataOrigin.packageName, context.packageName, record is WeightRecord) ?: continue
             upOf(record)?.let { bySource.getOrPut(source) { mutableListOf() } += it }
         }
-        for ((source, ups) in bySource) {
+        for ((source, all) in bySource) {
             remember(source)
+            val ups = withoutRemoved(source, all, gone)
             sent += sender.send(source, ups)
             tally(ups)
         }
@@ -247,8 +283,19 @@ class Uploader(private val context: Context) {
     /** Forgets where it was, so the next upload sends everything Health Connect has again, from day one. */
     fun startOver() {
         fullRead.forget(HealthData.KINDS.keys.toList())
-        prefs.edit().remove(TOKEN).remove(TOKEN_FOR).apply()
+        prefs.edit().remove(TOKEN).remove(TOKEN_FOR).remove(STRESS_SENT).apply()
     }
+
+    /**
+     * Signed in to another hub or account: the prints are of the stress the last one has, so today's
+     * hours, queued again unchanged, go to the new one too instead of coming off the queue unsent.
+     */
+    fun forgetSentStress() {
+        prefs.edit().remove(STRESS_SENT).apply()
+    }
+
+    /** How many stress records wait that the hub doesn't have as they are. */
+    fun unsentStress(): Int = StressPrints.unsent(StressQueue(context).all(), StressPrints.parse(prefs.getString(STRESS_SENT, null))).size
 
     companion object {
         private val lock = Mutex()
@@ -260,6 +307,49 @@ class Uploader(private val context: Context) {
         private const val LAST_OUTCOME = "lastOutcome"
         private const val TALLY_DAY = "tallyDay"
         private const val TALLY = "tally"
+        private const val STRESS_SENT = "stressSent"
+
+        /**
+         * One upload through [sender]: what goes straight to the hub ([direct]: deletions, the scale's
+         * weighings, the watch's stress), then what's new in Health Connect ([healthConnect]; null when
+         * it can't be read at all, and [blocked] says why). Whatever the outcome, what the hub took
+         * makes [docs]' answers about those days stale: also when the upload stopped part-way, or
+         * Health Connect turned out unreadable after the rest had gone.
+         */
+        internal suspend fun upload(
+            sender: Sender,
+            docs: HubDocs,
+            direct: () -> Sent,
+            healthConnect: suspend () -> Sent?,
+            blocked: suspend () -> Outcome,
+        ): Outcome {
+            val outcome = try {
+                val sent = direct()
+                healthConnect()?.let { Outcome.Done(sent + it) } ?: blocked()
+            } catch (_: SignedOut) {
+                Outcome.LoginRefused
+            } catch (e: NotReached) {
+                Outcome.Failed(e.message ?: "", retry = false)
+            } catch (e: SecurityException) {
+                Log.i(TAG, "Health Connect said no: ${e.message}")
+                Outcome.NeedsOpening
+            } catch (e: HubProblem) {
+                Outcome.Failed(e.message ?: "The hub didn't answer")
+            } catch (e: Exception) {
+                Log.w(TAG, "upload stopped: ${e.javaClass.simpleName}")
+                Outcome.Failed("Something went wrong (${e.javaClass.simpleName})")
+            }
+            touch(docs, sender.total)
+            return outcome
+        }
+
+        /**
+         * What the hub took ([sent]) makes [docs]' answers about those days stale, so the pages ask
+         * again for those alone; an upload that sent nothing makes nothing stale.
+         */
+        fun touch(docs: HubDocs, sent: Sent) {
+            if (sent.any) docs.touched(sent.days, sent.anyDay)
+        }
 
         /** Each source's deletions in one go; [done] is told each source's as the hub takes them. */
         fun sendDeletions(sender: Sender, waiting: List<Deletion>, done: (List<Deletion>) -> Unit): Sent {
@@ -267,6 +357,26 @@ class Uploader(private val context: Context) {
             for ((source, ds) in waiting.groupBy { it.source }) {
                 sent += sender.send(source, emptyList(), ds.map { it.id })
                 done(ds)
+            }
+            return sent
+        }
+
+        /**
+         * The removed sleeps past undoing go from the hub through [post] (POST /api/health/delete). One
+         * it refuses isn't asked again: it stays hidden here, and must not hold up what comes after.
+         */
+        fun sendRemovals(sender: Sender, list: RemovedSleeps, now: Long, log: (String) -> Unit = {}, post: (String) -> Unit): Sent {
+            var sent = Sent()
+            for (r in list.settled(now).filter { !it.hub }) {
+                try {
+                    post(r.hubBody())
+                    sent += sender.took(Sent(deleted = 1, anyDay = true))
+                } catch (e: Refused) {
+                    // A hub that is only down is asked again.
+                    if (e.code !in 400..499) throw e
+                    log("the hub wouldn't remove a sleep: ${e.code}")
+                }
+                list.goneFromHub(r)
             }
             return sent
         }

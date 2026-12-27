@@ -230,6 +230,20 @@ class WatchProtocolTest {
         assertEquals((18..20).toList(), seqs(w.nacked(18)))
     }
 
+    @Test fun it_counts_the_frames_queued_and_those_the_watch_has() {
+        val w = SendWindow(window = 2)
+        repeat(5) { w.send(byteArrayOf(1, 2, it.toByte())) }
+        assertEquals(5L, w.queued)
+        assertEquals(0L, w.delivered)
+        w.acked(0)
+        assertEquals(1L, w.delivered)
+        // A nack for 3 says 1 and 2 came.
+        w.nacked(3)
+        assertEquals(3L, w.delivered)
+        w.timedOut()
+        assertEquals(3L, w.delivered)
+    }
+
     @Test fun a_nack_for_nothing_pending_resends_nothing() {
         val w = SendWindow()
         repeat(3) { w.send(byteArrayOf(1, 2)) }

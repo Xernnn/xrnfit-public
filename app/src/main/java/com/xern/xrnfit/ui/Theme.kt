@@ -12,7 +12,6 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -56,12 +55,17 @@ data class Palette(
     val silver: Color,
     val gold: Color,
     val diamond: Color,
-    /** Three times the goal: glossy black ([master]) with a [masterSheen] across it, a [masterRim] round it, white sparks on it. */
+    /**
+     * Three times the goal: garnet, a gradient from ruby into deep magenta ([masterStops], the last
+     * the first again so a ring closes). [master] is its ruby, and stands for it wherever a colour is
+     * passed: a ring, bar or medal in it is drawn with the gradient ([garnetBrush]).
+     */
     val master: Color,
-    val masterSheen: Color,
-    val masterRim: Color,
-    /** A master figure or tick, readable on the page: white on dark, black on light. */
+    val masterStops: List<Color>,
+    /** A master figure or tick, readable on the page. */
     val masterInk: Color,
+    /** A master figure drawn big, as a gradient across it. */
+    val masterText: List<Color>,
 )
 
 private val Dark = Palette(
@@ -93,10 +97,10 @@ private val Dark = Palette(
     silver = Color(0xFFD5DCE6),
     gold = Color(0xFFF7C843),
     diamond = Color(0xFF7FE9FF),
-    master = Color(0xFF040406),
-    masterSheen = Color(0xFF5C5C6B),
-    masterRim = Color(0xFF9A9AAA),
-    masterInk = Color(0xFFFFFFFF),
+    master = Color(0xFFD81B4A),
+    masterStops = listOf(Color(0xFFD81B4A), Color(0xFF9B1239), Color(0xFFC2185B), Color(0xFFE04E9A), Color(0xFFB0134F), Color(0xFFD81B4A)),
+    masterInk = Color(0xFFEC4F7E),
+    masterText = listOf(Color(0xFFEC4F7E), Color(0xFFD81B4A), Color(0xFFE04E9A)),
 )
 
 private val Light = Palette(
@@ -128,43 +132,46 @@ private val Light = Palette(
     silver = Color(0xFF7C8796),
     gold = Color(0xFFC08F00),
     diamond = Color(0xFF0597B5),
-    master = Color(0xFF050507),
-    masterSheen = Color(0xFF6A6A78),
-    masterRim = Color(0xFF050507),
-    masterInk = Color(0xFF050507),
+    master = Color(0xFFB3123E),
+    masterStops = listOf(Color(0xFFB3123E), Color(0xFF7A0E2C), Color(0xFFA3124A), Color(0xFFC23C82), Color(0xFF8F0F40), Color(0xFFB3123E)),
+    masterInk = Color(0xFFA3124A),
+    masterText = listOf(Color(0xFFB3123E), Color(0xFF7A0E2C), Color(0xFFA3124A)),
 )
 
 val LocalPalette = staticCompositionLocalOf { Dark }
+
+/** The palette for a dark or light screen, for drawing outside a composition (a widget, a notification). */
+fun paletteOf(dark: Boolean): Palette = if (dark) Dark else Light
+
+/** [tierColor] from [this] palette. */
+fun Palette.tier(tier: StepTier): Color = when (tier) {
+    StepTier.UNDER -> steps
+    StepTier.BRONZE -> bronze
+    StepTier.SILVER -> silver
+    StepTier.GOLD -> gold
+    StepTier.DIAMOND -> diamond
+    StepTier.MASTER -> master
+}
 
 val colors: Palette
     @Composable
     @ReadOnlyComposable
     get() = LocalPalette.current
 
-/** A tier's name: "Gold", "Diamond", "Master". */
-fun tierName(tier: StepTier): String = tier.name.lowercase().replaceFirstChar { it.uppercase() }
-
 /**
  * A day's steps colour: blue short of the goal, then bronze, silver, gold, diamond and master's
- * black. Charts draw a bar or ring in [Palette.master] glossy ([masterBar], [masterArc]); text takes [tierInk].
+ * garnet. Charts draw a bar or ring in [Palette.master] with its gradient ([garnetBrush]); text takes [tierInk].
  */
 @Composable
 @ReadOnlyComposable
-fun tierColor(tier: StepTier): Color = when (tier) {
-    StepTier.UNDER -> colors.steps
-    StepTier.BRONZE -> colors.bronze
-    StepTier.SILVER -> colors.silver
-    StepTier.GOLD -> colors.gold
-    StepTier.DIAMOND -> colors.diamond
-    StepTier.MASTER -> colors.master
-}
+fun tierColor(tier: StepTier): Color = colors.tier(tier)
 
-/** A tier's colour for a figure or a tick: [tierColor], but master's in [Palette.masterInk] so it reads on a dark page. */
+/** A tier's colour for a figure or a tick: [tierColor], but master's in [Palette.masterInk], which reads on the page. */
 @Composable
 @ReadOnlyComposable
 fun tierInk(tier: StepTier): Color = if (tier == StepTier.MASTER) colors.masterInk else tierColor(tier)
 
-/** The ink for a colour that may be master's black: a figure, tick or line drawn in it. */
+/** The ink for a colour that may be master's: a figure, tick or line drawn in it. */
 @Composable
 @ReadOnlyComposable
 fun inkOf(color: Color): Color = if (color == colors.master) colors.masterInk else color
@@ -180,11 +187,11 @@ fun stageColor(stage: String): Color = when (stage) {
 }
 
 val MiSans = FontFamily(
-    Font(R.font.misans_regular, FontWeight.Normal),
-    Font(R.font.misans_medium, FontWeight.Medium),
-    Font(R.font.misans_demibold, FontWeight.SemiBold),
-    Font(R.font.misans_semibold, FontWeight.Bold),
-    Font(R.font.misans_bold, FontWeight.ExtraBold),
+    xrnFont(R.font.misans_regular, FontWeight.Normal, 330),
+    xrnFont(R.font.misans_medium, FontWeight.Medium, 380),
+    xrnFont(R.font.misans_demibold, FontWeight.SemiBold, 450),
+    xrnFont(R.font.misans_semibold, FontWeight.Bold, 520),
+    xrnFont(R.font.misans_bold, FontWeight.ExtraBold, 630),
 )
 
 /** Digits the same width, so a number that changes doesn't shake. */

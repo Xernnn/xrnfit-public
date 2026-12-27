@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,7 +58,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.xern.xrnfit.AppModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 
@@ -84,29 +88,47 @@ val LocalPageProblem = compositionLocalOf<String?> { null }
 /** What the hub said to the first of [docs] that failed with no earlier copy to show, e.g. "Can't reach the server". */
 fun problemOf(vararg docs: Doc<*>): String? = docs.firstOrNull { it.failed != null && it.value == null }?.failed
 
-/** Keeps a document fresh while the app is on screen, and again after each upload. */
+/** How long a page waits after its question changes (a day stepped to) before asking: only the day it stops at is asked for. */
+const val SETTLE_MS = 250L
+
+/** How long to wait before asking for [path] when [before] was the page's last question: none for the first. */
+fun settleMs(before: String, path: String): Long = if (before != path) SETTLE_MS else 0L
+
+/**
+ * Keeps a document fresh while the app is on screen. The copy kept shows at once; the hub is asked
+ * only when it's stale ([com.xern.xrnfit.data.HubDocs]), again every [everyMs] if it's stale by
+ * then, and as soon as an upload makes it stale. A pull ([Doc.refresh]) asks in any case.
+ */
 @Composable
 fun <T : Any> rememberDocOf(path: String, serializer: KSerializer<T>, everyMs: Long): Doc<T> {
     val model = LocalModel.current ?: return remember { Doc(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val doc = remember(path) { Doc<T>(model.cached(path)) }
-    LaunchedEffect(path, doc.asks, everyMs, model.uploads) {
-        model.cached<T>(path)?.let { doc.value = it }
-        // Without the hub, the last answer from disk rather than an empty page.
+    val doc = remember(path) { Doc<T>(model.cached(path, serializer)) }
+    val last = remember { arrayOf(path) }
+    LaunchedEffect(path, doc.asks, everyMs) {
+        val settle = settleMs(last[0], path)
+        last[0] = path
+        // Without a copy in memory, the last answer from disk rather than an empty page.
         if (doc.value == null) model.kept(path, serializer)?.let { if (doc.value == null) doc.value = it }
+        // Stepping through days asks only for the one it stops at: the effect is gone before this ends.
+        delay(settle)
+        var force = doc.asks > 0
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
+                val seen = model.docs.changes.value
                 doc.loading = doc.asks > 0
                 try {
-                    doc.value = model.fetch(path, serializer)
+                    // A page with something to show lets the upload opening the app go first.
+                    doc.value = model.fetch(path, serializer, force, afterUpload = doc.value != null)
                     doc.failed = null
+                    force = false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     doc.failed = e.message ?: "Something went wrong"
                 }
                 doc.loading = false
-                delay(everyMs)
+                withTimeoutOrNull(everyMs) { model.docs.changes.first { it != seen && !model.docs.isFresh(path) } }
             }
         }
     }
@@ -119,13 +141,14 @@ inline fun <reified T : Any> rememberDoc(path: String, everyMs: Long = REFRESH_M
 
 // ---- page ---------------------------------------------------------------------------------------------
 
-/** A scrolling page with a 16 dp gutter, which a pull refreshes. */
+/** A scrolling page with a 16 dp gutter, which a pull refreshes; [state] for a page that scrolls itself. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Page(refreshing: Boolean, onRefresh: () -> Unit, content: LazyListScope.() -> Unit) {
+fun Page(refreshing: Boolean, onRefresh: () -> Unit, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     PullToRefreshBox(refreshing, onRefresh, Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = state,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
@@ -133,10 +156,14 @@ fun Page(refreshing: Boolean, onRefresh: () -> Unit, content: LazyListScope.() -
     }
 }
 
-/** The page's big light title, with a line under it and room for an action on the right. */
+/** The page's big light title, with a line under it and room for an action on the right. A tab's page has the xrnfit tile before it ([tile]). */
 @Composable
-fun PageTitle(title: String, sub: String? = null, action: @Composable (RowScope.() -> Unit)? = null) {
+fun PageTitle(title: String, sub: String? = null, tile: Boolean = false, action: @Composable (RowScope.() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (tile) {
+            AppTile(30.dp)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = Type.title, color = colors.text)
             if (sub != null) Text(sub, style = Type.label, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

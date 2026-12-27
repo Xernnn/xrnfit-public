@@ -53,6 +53,7 @@ import com.xern.xrnfit.data.asleepIn
 import com.xern.xrnfit.data.bedtimeNightOf
 import com.xern.xrnfit.data.nightOf
 import com.xern.xrnfit.data.sleepDays
+import com.xern.xrnfit.sync.hides
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -89,7 +90,8 @@ fun SleepPage(onBack: () -> Unit) {
     if (tab == "night") {
         val sessions = rememberDoc<SleepDoc>("api/v1/health/sleep?from=${today.minusDays(29)}&to=$today")
         // A day at a time, the night and its naps together.
-        val days = sleepDays(sessions.value?.sessions.orEmpty())
+        val removed = rememberRemovedSleeps()
+        val days = sleepDays(sessions.value?.sessions.orEmpty().filterNot(removed::hides))
         val i = days.lastIndex - back.toInt()
         val sleeps = days.getOrNull(i).orEmpty()
         val day = sleeps.firstOrNull()?.day?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: today
@@ -105,6 +107,7 @@ fun SleepPage(onBack: () -> Unit) {
                 ),
                 step = { back = (back - it).coerceIn(0, days.lastIndex.coerceAtLeast(0).toLong()) },
                 refreshing = sessions.loading, onRefresh = { sessions.refresh(); heart.refresh(); spo2.refresh() }, onBack = onBack,
+                onRemove = model::removeSleep,
             )
         }
     } else {
@@ -143,15 +146,44 @@ fun SleepContent(
     initialSleep: Int? = null,
     jumpAt: LocalDate? = null,
     onJump: ((LocalDate) -> Unit)? = null,
+    onRemove: (SleepSession) -> Unit = {},
 ) {
     var picked by remember(tab, from, initialPick) { mutableStateOf(initialPick) }
     var sleepPick by remember(tab, v.sleeps.firstOrNull()?.day) { mutableStateOf(initialSleep) }
+    var removing by remember { mutableStateOf<SleepSession?>(null) }
+    // The sleep shown: the one tapped, else the night.
+    val night = if (tab == "night") nightOf(v.sleeps) else null
+    val shown = sleepPick?.takeIf { tab == "night" }?.let(v.sleeps::getOrNull) ?: night
+    removing?.let { s ->
+        ConfirmSheet(
+            removalTitle(s, night), "Remove",
+            onAction = {
+                removing = null
+                sleepPick = null
+                onRemove(s)
+            },
+            onDismiss = { removing = null },
+            danger = true,
+            sub = removalSub(s),
+        )
+    }
     Page(refreshing, onRefresh) {
-        item { DetailBar("Sleep", onBack) }
+        item {
+            DetailBar("Sleep", onBack) {
+                // One without a source can't be told apart from another when it comes back.
+                shown?.takeIf { it.source.isNotEmpty() }?.let { s ->
+                    OverflowMenu(listOf(Triple(if (s == night) "Remove night" else "Remove nap", colors.bad) { removing = s }))
+                }
+            }
+        }
         item { Segments(TABS, tab, onTab) }
         if (tab == "night") night(v, sleepPick, { sleepPick = it }, step) else period(tab, from, to, today, days, v.goalMin, picked, { picked = it }, step, canForward, jumpAt, onJump)
     }
 }
+
+internal fun removalTitle(s: SleepSession, night: SleepSession?) = if (s == night) "Remove this night?" else "Remove this nap?"
+
+internal fun removalSub(s: SleepSession) = "${clockOf(s.start)}–${clockOf(s.end)}"
 
 /**
  * A day's sleep: the night and any nap on the dial, the time asleep in all of them in its middle,

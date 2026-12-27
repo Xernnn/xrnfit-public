@@ -12,7 +12,12 @@ import com.xern.xrnfit.watch.link.toHex
 import com.xern.xrnfit.watch.proto.Command
 import com.xern.xrnfit.watch.proto.Commands
 import com.xern.xrnfit.watch.proto.Pb
+import com.xern.xrnfit.watch.proto.WatchNotification
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -40,6 +45,9 @@ private class Pipe {
     private var at = 0
 
     @Volatile var closed = false
+
+    /** Whether bytes written are still waiting to be read. */
+    val hasMore: Boolean get() = queue.any { it.isNotEmpty() } || at < pending.size
 
     val output = object : OutputStream() {
         override fun write(b: Int) = write(byteArrayOf(b.toByte()))
@@ -90,6 +98,22 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
     var dropFirstData = false
     var answerSession = true
 
+    /** Acknowledges every frame but answers no command, as a watch that hung after auth. */
+    @Volatile var silent = false
+
+    /** Neither acks nor answers anything more, as a watch gone out of reach on a link not yet given up on. */
+    @Volatile var deaf = false
+
+    /** Answers commands only when [answerHeld] says, as a watch too busy to answer in time. */
+    @Volatile var holdsAnswers = false
+    private val held = CopyOnWriteArrayList<() -> Unit>()
+
+    fun answerHeld() {
+        val now = held.toList()
+        held.clear()
+        now.forEach { it() }
+    }
+
     /** Files it lists but never sends. */
     var neverSends = emptySet<String>()
 
@@ -100,6 +124,20 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
 
     /** The sequence number of every DATA frame from the phone, in the order they arrived. */
     val dataSeqs = CopyOnWriteArrayList<Int>()
+
+    /** Upload parts (the data channel), as they arrived; acked [partAckMs] after each arrives, as the watch writes it. */
+    val parts = CopyOnWriteArrayList<ByteArray>()
+    var partAckMs = 0L
+
+    /** Parts the phone sent before the one before was acked. */
+    @Volatile var sentBeforeAck = 0
+
+    /** What it answers 4/4 (installing a face) and 22/0 (an upload) with. */
+    var faceStatus: Int? = 0
+    var uploadErrno = 0
+    var uploadResumeAt = 0
+    var uploadChunk: Int? = 4096
+    private var leftover = false
     private var seq = 0
     private var keys: ByteArray? = null
     private val nonce = Random(21).nextBytes(16)
@@ -132,6 +170,7 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
                     } else {
                         when (val p = V2.parse(buf, buf.size)) {
                             is Parsed.Ok -> {
+                                leftover = buf.size > p.size
                                 onPacket(p.value)
                                 p.size
                             }
@@ -160,8 +199,16 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
         when (p.type) {
             V2.SESSION -> if (answerSession) send(V2.frame(V2.SESSION, 0, byteArrayOf(2)))
             V2.DATA -> {
+                if (deaf) return
                 dataFramesSeen++
                 dataSeqs += p.seq
+                if (p.channel == V2.CHANNEL_DATA) {
+                    parts += p.body
+                    Thread.sleep(partAckMs)
+                    if (leftover || fromPhone.hasMore) sentBeforeAck++
+                    send(V2.ack(p.seq))
+                    return
+                }
                 if (dropFirstData && dataFramesSeen == 1) return // lost: no ack, so the phone must resend
                 send(V2.ack(p.seq))
                 val body = if (p.opcode == V2.ENCRYPTED) WatchCrypto.ctr(phoneToWatch, p.body) else p.body
@@ -172,6 +219,15 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
 
     private fun onCommand(c: Command, raw: ByteArray) {
         received += c
+        if (silent && c.type != 1) return
+        if (holdsAnswers && c.type != 1) {
+            held += { answer(c, raw) }
+            return
+        }
+        answer(c, raw)
+    }
+
+    private fun answer(c: Command, raw: ByteArray) {
         when {
             c.type == 1 && c.subtype == 26 -> {
                 phoneNonce = c.auth!!.msg(30)!!.bytes(1)!!
@@ -198,6 +254,12 @@ private class PretendWatch(val secret: ByteArray, val files: Map<String, ByteArr
                     val head = byteArrayOf((parts.size and 0xFF).toByte(), (parts.size ushr 8).toByte(), (n and 0xFF).toByte(), (n ushr 8).toByte())
                     data(V2.CHANNEL_ACTIVITY, V2.ENCRYPTED, WatchCrypto.ctr(watchToPhone, head + parts[n - 1]))
                 }
+            }
+            c.type == 4 && c.subtype == 4 -> reply(Pb().uint(1, 4).uint(2, 4).msg(6, Pb().apply { faceStatus?.let { uint(5, it) } }).build())
+            c.type == 22 && c.subtype == 0 -> {
+                val ack = Pb().bytes(1, c.dataUpload!!.msg(1)!!.bytes(2)!!).uint(2, uploadErrno).uint(4, uploadResumeAt)
+                uploadChunk?.let { ack.uint(5, it) }
+                reply(Pb().uint(1, 22).uint(2, 0).msg(24, Pb().msg(2, ack)).build())
             }
             c.type == 8 && c.subtype == 5 -> c.health!!.bytes(3)!!.joinToString("") { "%02X".format(it) }.let {
                 listed.remove(it)
@@ -293,6 +355,106 @@ class WatchLinkTest {
         val e = runCatching { withTimeout(5_000) { link.request(Commands.heartRateGet(), timeoutMs = 300) } }.exceptionOrNull()
         assertTrue("$e", e is LinkClosed)
         link.close()
+    }
+
+    /** Asks [command] of a watch that won't answer it: the request fails as a dropped link would. */
+    private suspend fun unanswered(link: WatchLink, command: ByteArray) {
+        val e = runCatching { withTimeout(5_000) { link.request(command, timeoutMs = 300) } }.exceptionOrNull()
+        assertTrue("$e", e is LinkClosed)
+    }
+
+    // A watch that went on acknowledging frames but answered nothing stayed "Connected": each request
+    // failed on its own, the resends never noticed, and nothing went to it or came from it until the
+    // phone's Bluetooth went off.
+    @Test fun a_watch_that_stops_answering_what_it_answered_before_is_let_go() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        withTimeout(5_000) { link.request(Commands.battery()) }
+        watch.silent = true
+        repeat(2) { unanswered(link, Commands.battery()) }
+        val why = withTimeout(5_000) { link.closed.await() }
+        assertEquals("the watch stopped answering", why.message)
+    }
+
+    // A watch busy checking a new face answered the face list after the phone had given up on it.
+    // That late answer didn't count as one, so the next request it was slow to answer made two in a
+    // row, and the link to a watch that was listening was let go.
+    @Test fun an_answer_that_comes_late_counts_as_an_answer() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        withTimeout(5_000) { link.request(Commands.battery()) }
+        watch.holdsAnswers = true
+        unanswered(link, Commands.battery())
+        val late = async(start = CoroutineStart.UNDISPATCHED) { link.events.first { it.type == 2 && it.subtype == 1 } }
+        watch.answerHeld()
+        withTimeout(5_000) { late.await() }
+        watch.holdsAnswers = false
+        watch.silent = true
+        unanswered(link, Commands.battery())
+        delay(200)
+        assertTrue(!link.closed.isCompleted)
+        // Two in a row with no answer at all still let it go.
+        unanswered(link, Commands.battery())
+        assertEquals("the watch stopped answering", withTimeout(5_000) { link.closed.await() }.message)
+    }
+
+    // A notification sent while the link was dead but not yet given up on (about 30 s of resends)
+    // counted as gone, and was lost with the link.
+    @Test fun a_frame_the_watch_never_acknowledged_is_known_once_the_link_has_closed() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch, resendMs = 100)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        fun note(id: Int) = Commands.notify(WatchNotification(id, "org.example.chat", "Chat", "Message $id", "Hi", "20260101T090000", key = "k$id"))
+        val first = link.send(note(1))
+        until("the first acked") { link.delivered(first) }
+        watch.deaf = true
+        val lost = link.send(note(2))
+        assertEquals("the watch stopped acknowledging", withTimeout(5_000) { link.closed.await() }.message)
+        assertTrue(link.delivered(first))
+        assertTrue(!link.delivered(lost))
+    }
+
+    @Test fun one_unanswered_request_between_answers_keeps_the_link() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        repeat(3) {
+            withTimeout(5_000) { link.request(Commands.battery()) }
+            watch.silent = true
+            unanswered(link, Commands.battery())
+            watch.silent = false
+        }
+        assertTrue(!link.closed.isCompleted)
+        link.close()
+    }
+
+    // Some requests a watch never answers (the Redmi Watch 5 Active leaves the weather's places
+    // unanswered); asking for those says nothing about whether it still listens.
+    @Test fun requests_the_watch_never_answered_leave_the_link_open() = runBlocking {
+        val watch = PretendWatch(secret).apply { start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        repeat(3) { unanswered(link, Commands.heartRateGet()) }
+        assertTrue(!link.closed.isCompleted)
+        assertEquals(70, withTimeout(5_000) { link.request(Commands.battery()) }.system!!.msg(2)!!.msg(1)!!.int(1))
+        link.close()
+    }
+
+    @Test fun what_the_watch_answered_on_the_last_link_counts_on_the_next() = runBlocking {
+        val answered = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        val first = PretendWatch(secret).apply { start() }
+        val before = WatchLink(first.toPhone.input, first.fromPhone.output, scope, answered = answered)
+        withTimeout(10_000) { before.open(secret, ByteArray(4)) }
+        withTimeout(5_000) { before.request(Commands.battery()) }
+        before.close()
+        val watch = PretendWatch(secret).apply { start() }
+        val link = WatchLink(watch.toPhone.input, watch.fromPhone.output, scope, answered = answered)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        watch.silent = true
+        repeat(2) { unanswered(link, Commands.battery()) }
+        assertTrue(withTimeout(5_000) { link.closed.await() } is LinkClosed)
     }
 
     private class MemoryStore : FileStore {
@@ -437,5 +599,91 @@ class WatchLinkTest {
         watch.toPhone.output.close()
         val why = withTimeout(5_000) { link.closed.await() }
         assertTrue(why is LinkClosed)
+    }
+
+    // ---- faces ------------------------------------------------------------------------------------
+
+    private val face = sampleFace(Random(5).nextBytes(20_000))
+
+    /** The file the watch put together from [PretendWatch.parts]: each part without its 4-byte count. */
+    private fun PretendWatch.upload(): ByteArray = parts.fold(ByteArray(0)) { all, p -> all + p.copyOfRange(4, p.size) }
+
+    @Test fun a_face_goes_up_one_part_at_a_time_and_whole() = runBlocking {
+        val watch = PretendWatch(secret).apply { partAckMs = 15; start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val seen = CopyOnWriteArrayList<Pair<Int, Int>>()
+        withTimeout(30_000) { FaceInstall.run(link, FaceFile.read(face)!!, face) { sent, total -> seen += sent to total } }
+        val total = (2 + 16 + 4 + face.size + 4 + 4091) / 4092
+        assertEquals(total, watch.parts.size)
+        assertEquals(0, watch.sentBeforeAck)
+        assertEquals(total to total, seen.last())
+        val got = watch.upload()
+        assertEquals(Upload.TYPE_WATCHFACE, got[1].toInt())
+        assertArrayEquals(Upload.md5(face), got.copyOfRange(2, 18))
+        assertArrayEquals(face, got.copyOfRange(22, 22 + face.size))
+        assertTrue(watch.received.any { it.type == 4 && it.subtype == 4 })
+        link.close()
+    }
+
+    @Test fun parts_sent_without_waiting_pile_up_on_the_watch() = runBlocking {
+        // What the paced send is for: through the ordinary window several parts are in flight at once.
+        val watch = PretendWatch(secret).apply { partAckMs = 15; start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val parts = Upload.parts(Upload.TYPE_WATCHFACE, face, 0, 4096)
+        parts.forEach(link::sendData)
+        until("every part arrived") { watch.parts.size == parts.size }
+        assertTrue(watch.sentBeforeAck > 0)
+        link.close()
+    }
+
+    @Test fun a_face_the_watch_refuses_sends_nothing() = runBlocking {
+        for ((status, errno) in listOf(2 to 0, 0 to 1)) {
+            val watch = PretendWatch(secret).apply { faceStatus = status; uploadErrno = errno; start() }
+            val link = link(watch)
+            withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+            try {
+                withTimeout(10_000) { FaceInstall.run(link, FaceFile.read(face)!!, face) { _, _ -> } }
+                fail("the watch said no")
+            } catch (e: FaceInstall.Refused) {
+                assertEquals(if (status != 0) "face" else "upload", e.at)
+            }
+            assertEquals(0, watch.parts.size)
+            link.close()
+        }
+    }
+
+    @Test fun a_face_upload_ends_as_soon_as_its_link_does() = runBlocking {
+        // The part in flight is never acked once the link is gone: waiting out its 15 s told the
+        // Watch page nothing for that long.
+        val watch = PretendWatch(secret).apply { partAckMs = 400; start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        val going = async(Dispatchers.Default) { runCatching { FaceInstall.run(link, FaceFile.read(face)!!, face) { _, _ -> } }.exceptionOrNull() }
+        until("a part went") { watch.parts.isNotEmpty() }
+        link.close()
+        val why = withTimeout(3_000) { going.await() }
+        assertTrue("$why", why is LinkClosed)
+    }
+
+    @Test fun a_face_install_reply_without_a_status_goes_ahead() = runBlocking {
+        val watch = PretendWatch(secret).apply { faceStatus = null; start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        withTimeout(30_000) { FaceInstall.run(link, FaceFile.read(face)!!, face) { _, _ -> } }
+        assertTrue(watch.parts.isNotEmpty())
+        link.close()
+    }
+
+    @Test fun a_face_upload_resumes_where_the_watch_says_in_the_parts_it_asks_for() = runBlocking {
+        val watch = PretendWatch(secret).apply { uploadResumeAt = 12_000; uploadChunk = null; start() }
+        val link = link(watch)
+        withTimeout(10_000) { link.open(secret, ByteArray(4)) }
+        withTimeout(30_000) { FaceInstall.run(link, FaceFile.read(face)!!, face) { _, _ -> } }
+        assertTrue(watch.parts.all { it.size <= Upload.DEFAULT_CHUNK })
+        val got = watch.upload()
+        assertArrayEquals(face.copyOfRange(12_000, face.size), got.copyOfRange(22, 22 + face.size - 12_000))
+        link.close()
     }
 }

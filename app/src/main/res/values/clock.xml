@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The certificate the owner's clock app is signed with, as its SHA-256 digest: the one app that may be granted ALARMS
+         without sharing xrnfit's key. A certificate's digest is public; the key itself never leaves the owner's laptop. -->
+    <string-array name="clock_certs" translatable="false">
+        <item>3282d7ee113966c6e40645b12d0a374fa613882c4e7a6efc9a84970bcb27b6d9</item>
+    </string-array>
+</resources>

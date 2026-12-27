@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,6 +26,7 @@ import com.xern.xrnfit.data.HealthDay
 import com.xern.xrnfit.data.HealthNow
 import com.xern.xrnfit.data.count
 import com.xern.xrnfit.data.datesFrom
+import com.xern.xrnfit.data.daysOfYears
 import com.xern.xrnfit.data.monthlyMeans
 import com.xern.xrnfit.data.records
 import com.xern.xrnfit.data.periodBackOf
@@ -33,14 +35,19 @@ import com.xern.xrnfit.data.slotOf
 import com.xern.xrnfit.data.periodTitle
 import com.xern.xrnfit.data.stepBack
 import com.xern.xrnfit.data.stepTier
+import com.xern.xrnfit.data.TierRun
+import com.xern.xrnfit.data.tierStreaks
 import com.xern.xrnfit.data.tierTally
-import com.xern.xrnfit.data.toNextText
 import com.xern.xrnfit.data.yearSpans
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 
 /** A daily amount the hub sums: steps, distance or active energy. */
 enum class Amount(val title: String, val unit: String?) {
@@ -79,7 +86,6 @@ fun Amount.color(): Color = when (this) {
 val PERIOD_TABS = listOf("week" to "Week", "month" to "Month", "year" to "Year", "all" to "All")
 private val MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
 private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
-private val DAY_LONG = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)
 private val DAY_NAME = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
 
 /** A distance or active-energy page: Week, Month, Year and All, from the hub's days. */
@@ -89,7 +95,7 @@ fun AmountPage(amount: Amount, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf("week") }
     var back by rememberSaveable { mutableLongStateOf(0) }
     val goal = if (amount == Amount.STEPS) model.stepsGoal else null
-    TotalsTab(amount, tab, PERIOD_TABS, back, goal, { tab = it; back = 0 }, { back = stepBack(back, it) }, onBack) { back = it }
+    TotalsTab(amount, tab, PERIOD_TABS, back, goal, { tab = it; back = 0 }, { back = stepBack(back, it) }, onBack, { back = it })
 }
 
 /** The Week, Month, Year or All tab of an amount's page, fetched and drawn. */
@@ -105,24 +111,47 @@ fun TotalsTab(
     onBack: () -> Unit,
     /** Sets how many periods back, for a date picked on the title. */
     setBack: (Long) -> Unit,
+    /** Opens a day from the leaderboard; without it a day opens on the Week tab, picked. */
+    openDay: ((LocalDate) -> Unit)? = null,
+    /** Opens a year's recap, from the Year tab's card (steps only). */
+    onRecap: ((Int) -> Unit)? = null,
 ) {
     val today = LocalDate.now()
-    // The day picked on the title, as an epoch day: its period is shown with it picked.
-    var focus by rememberSaveable(tab) { mutableStateOf<Long?>(null) }
+    // Each colour's run needs every day there is: steps only, and only with a goal.
+    val tiered = amount == Amount.STEPS && goal != null
+    // The day picked on the title or the leaderboard, as an epoch day, and the tab it was picked
+    // for: its period is shown with it picked, until another tab is chosen.
+    var focusTab by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    val focus = focusDay.takeIf { focusTab == tab }
     val (from, to) = periodOf(tab, today, back)
     var picked by remember(tab, back, focus) { mutableStateOf(focus?.let { slotOf(from, to, LocalDate.ofEpochDay(it), monthly = tab == "year") }) }
     val jump: (LocalDate) -> Unit = { d ->
-        focus = d.toEpochDay()
+        focusTab = tab
+        focusDay = d.toEpochDay()
         setBack(periodBackOf(tab, today, d))
+    }
+    val open: (String, LocalDate) -> Unit = { t, d ->
+        if (t == "day" && openDay != null) {
+            openDay(d)
+        } else {
+            val shown = if (t == "day") "week" else t
+            focusTab = shown
+            // A day is picked in its week; a month or a year opens whole.
+            focusDay = if (t == "day") d.toEpochDay() else null
+            onTab(shown)
+            setBack(periodBackOf(shown, today, d))
+        }
     }
     if (tab == "all") {
         val now = rememberDoc<HealthNow>("api/v1/health")
         val first = now.value?.held?.first?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val all = rememberAllDays(first, today)
+        val streaks = if (tiered) remember(all.value, goal) { all.value?.let { streaksOf(it, goal!!, today) } } else null
         CompositionLocalProvider(LocalPageProblem provides problemOf(now, all)) {
             TotalsContent(
                 amount, tab, tabs, first ?: today, today, today, all.value.orEmpty(), goal, picked, { picked = it },
-                onTab, step, false, all.loading, all::refresh, onBack,
+                onTab, step, false, all.loading, all::refresh, onBack, onOpen = open, streaks = streaks,
             )
         }
     } else {
@@ -130,51 +159,67 @@ fun TotalsTab(
         // The period before, for its tiers in grey; only steps have tiers.
         val (beforeFrom, beforeTo) = periodOf(tab, today, back + 1)
         val before = if (goal != null && amount == Amount.STEPS) rememberDoc<DaysDoc>("api/v1/health/days?from=$beforeFrom&to=$beforeTo") else null
+        val streaks = if (tiered) rememberStreaks(goal!!, today) else null
         CompositionLocalProvider(LocalPageProblem provides problemOf(days)) {
             TotalsContent(
                 amount, tab, tabs, from, to, today, days.value?.days.orEmpty(), goal, picked, { picked = it },
                 onTab, step, back > 0, days.loading, { days.refresh(); before?.refresh() }, onBack,
                 jumpAt = focus?.let(LocalDate::ofEpochDay) ?: minOf(to, today), onJump = jump,
-                before = before?.value?.days, beforeFrom = beforeFrom, beforeTo = beforeTo,
+                before = before?.value?.days, beforeFrom = beforeFrom, beforeTo = beforeTo, onOpen = open,
+                streaks = streaks, onRecap = onRecap,
             )
         }
     }
 }
 
+/** Each colour's run of days, now and longest, over every day the hub has. */
+@Composable
+private fun rememberStreaks(goal: Int, today: LocalDate): List<TierRun>? {
+    val now = rememberDoc<HealthNow>("api/v1/health")
+    val first = now.value?.held?.first?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val all = rememberAllDays(first, today)
+    return remember(all.value, goal, today) { all.value?.let { streaksOf(it, goal, today) } }
+}
+
+private fun streaksOf(days: List<HealthDay>, goal: Int, today: LocalDate): List<TierRun> =
+    tierStreaks(days.mapNotNull { d -> runCatching { LocalDate.parse(d.date) }.getOrNull()?.let { it to d.steps } }.toMap(), goal, today)
+
 /**
  * Every day from [first]'s year to [today], a calendar year a request (the hub gives at most 400
- * days at once). Past years are asked for once a session; this year again after each upload.
+ * days at once). A past year is kept on disk once fetched and asked for again after a week, or
+ * when an upload changes one of its days; this year when it's stale ([com.xern.xrnfit.data.HubDocs]),
+ * and as soon as an upload makes it so. A pull asks for every year in any case ([daysOfYears]).
  */
 @Composable
 fun rememberAllDays(first: LocalDate?, today: LocalDate): Doc<List<HealthDay>> {
     val model = LocalModel.current ?: return remember { Doc(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val spans = remember(first, today) { first?.let { yearSpans(it, today) }.orEmpty() }
+    val paths = remember(spans) { spans.map { (from, to) -> "api/v1/health/days?from=$from&to=$to" } }
     val doc = remember(spans) {
-        Doc(spans.mapNotNull { (from, to) -> model.cached<DaysDoc>("api/v1/health/days?from=$from&to=$to") }.flatMap { it.days }.takeIf { it.isNotEmpty() })
+        Doc(paths.mapNotNull { model.cached(it, DaysDoc.serializer()) }.flatMap { it.days }.takeIf { it.isNotEmpty() })
     }
-    LaunchedEffect(spans, doc.asks, model.uploads) {
+    LaunchedEffect(spans, doc.asks) {
         if (spans.isEmpty()) return@LaunchedEffect
-        doc.loading = doc.asks > 0
-        val got = ArrayList<HealthDay>()
-        for ((from, to) in spans) {
-            val path = "api/v1/health/days?from=$from&to=$to"
-            val old = model.cached<DaysDoc>(path)
-            val fresh = if (old != null && to.year < today.year) {
-                old
-            } else {
-                try {
-                    model.fetch(path, DaysDoc.serializer())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    doc.failed = e.message
-                    old
-                }
+        var force = doc.asks > 0
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val seen = model.docs.changes.value
+                doc.loading = force
+                val (got, failed) = daysOfYears(
+                    paths,
+                    force,
+                    { path, forced -> model.fetch(path, DaysDoc.serializer(), force = forced, afterUpload = doc.value != null) },
+                    { path -> model.kept(path, DaysDoc.serializer()) },
+                )
+                doc.failed = failed
+                doc.value = got
+                doc.loading = false
+                force = false
+                // Again once an upload makes one of the years stale.
+                model.docs.changes.first { it != seen && paths.any { p -> !model.docs.isFresh(p) } }
             }
-            fresh?.let { got += it.days }
         }
-        doc.value = got
-        doc.loading = false
     }
     return doc
 }
@@ -206,6 +251,12 @@ fun TotalsContent(
     before: List<HealthDay>? = null,
     beforeFrom: LocalDate? = null,
     beforeTo: LocalDate? = null,
+    /** Opens a tab at a date: a leaderboard place's day, month or year. */
+    onOpen: ((tab: String, date: LocalDate) -> Unit)? = null,
+    /** Each colour's run of days, now and longest; steps only. */
+    streaks: List<TierRun>? = null,
+    /** Opens the year's recap (the Year tab's card). */
+    onRecap: ((Int) -> Unit)? = null,
 ) {
     val color = amount.color()
     val byDate = days.associateBy { it.date }
@@ -241,6 +292,9 @@ fun TotalsContent(
     Page(refreshing, onRefresh) {
         item { DetailBar(amount.title, onBack) }
         item { Segments(tabs, tab, onTab) }
+        if (tab == "year" && onRecap != null && goal != null) {
+            item { RecapLink(from.year, rec.total, tierTally(shown, goal).tier) { onRecap(from.year) } }
+        }
         item {
             FitCard {
                 if (tab == "all") {
@@ -254,7 +308,11 @@ fun TotalsContent(
                     if (tiered) {
                         Headline(
                             pick.label, amount.text(pick.value), "steps", pickColor, picked = true,
-                            trailing = toNextText(pick.value, goal!!), badge = { Medal(stepTier(pick.value, goal), Modifier.size(18.dp)) },
+                            badge = {
+                                Medal(stepTier(pick.value, goal!!), Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                ToNextLine(pick.value, goal)
+                            },
                         )
                     } else {
                         Headline(pick.label, amount.text(pick.value), amount.unit ?: "steps", pickColor, picked = true, trailing = goal?.let { g -> pick.value?.let { ofGoal(it, g) } })
@@ -290,6 +348,10 @@ fun TotalsContent(
                     if (beforeFrom != null && beforeTo != null) periodTitle(tab, beforeFrom, beforeTo, today) else null,
                 )
             }
+            val pick: (LocalDate) -> Unit = { onOpen?.invoke("day", it) }
+            if (tab == "year") item { YearDotsCard(from.year, daily.toMap(), goal, today, pick) }
+            if (tab == "all") item { YearStripsCard((start.year..today.year).toList(), daily.toMap(), goal, today, pick) }
+            streaks?.let { runs -> item { StreakCard(runs) } }
         }
         item {
             FactGrid(
@@ -301,28 +363,10 @@ fun TotalsContent(
                 ),
             )
         }
-        if (tab == "year" || tab == "all") item { Bests(amount, daily, rec.best, tab == "all") }
+        if ((tab == "year" || tab == "all") && onOpen != null) item { Leaderboard(amount, shown, goal, tab == "all", onOpen) }
         if (tab == "all") {
             val months = monthlyMeans(daily).mapNotNull { (m, v) -> v?.let { m to it } }
             if (months.size >= 2) item { MonthlyLine(amount, months, today) }
-        }
-    }
-}
-
-/** The best day, month and year, with when. */
-@Composable
-private fun Bests(amount: Amount, daily: List<Pair<LocalDate, Double?>>, best: Pair<LocalDate, Double>?, years: Boolean) {
-    val bestMonth = monthlyMeans(daily).filter { it.second != null }.maxByOrNull { it.second!! }
-    val bestYear = daily.groupBy { it.first.year }.mapValues { (_, ds) -> ds.mapNotNull { it.second }.takeIf { it.isNotEmpty() }?.average() }
-        .filterValues { it != null }.maxByOrNull { it.value!! }
-    RowsCard {
-        Text("Records", Modifier.padding(start = 18.dp, top = 14.dp, bottom = 4.dp), style = Type.cardTitle, color = colors.text)
-        SettingRow("Best day", best?.first?.format(DAY_LONG)) { Text(amount.said(best?.second), style = Type.number, color = amount.color()) }
-        RowDivider()
-        SettingRow("Best month", bestMonth?.first?.atDay(1)?.format(MONTH)) { Text(amount.said(bestMonth?.second) + " a day", style = Type.number, color = colors.text) }
-        if (years) {
-            RowDivider()
-            SettingRow("Best year", bestYear?.key?.toString()) { Text(amount.said(bestYear?.value) + " a day", style = Type.number, color = colors.text) }
         }
     }
 }

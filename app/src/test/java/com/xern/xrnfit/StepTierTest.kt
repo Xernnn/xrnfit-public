@@ -2,7 +2,7 @@ package com.xern.xrnfit
 
 import com.xern.xrnfit.data.StepTier
 import com.xern.xrnfit.data.ToNext
-import com.xern.xrnfit.data.tierWord
+import com.xern.xrnfit.data.tierTimes
 import com.xern.xrnfit.data.timesOf
 import com.xern.xrnfit.data.toNextText
 import com.xern.xrnfit.data.toNextTier
@@ -99,11 +99,19 @@ class StepTierTest {
         assertEquals(ToNext(StepTier.GOLD, 3_751), toNextTier(11_251.5, 7_501))
     }
 
-    @Test fun the_way_to_the_next_tier_reads_in_figures_and_a_name() {
-        assertEquals("1,840 to Gold", toNextText(10_160.0, 6_000))
-        assertEquals("6,000 to Bronze", toNextText(null, 6_000))
+    @Test fun the_way_to_the_next_tier_reads_in_figures_and_never_names_a_tier() {
+        assertEquals("1,840 to", toNextText(10_160.0, 6_000))
+        assertEquals("6,000 to", toNextText(null, 6_000))
         assertEquals("3.2× goal", toNextText(19_480.0, 6_000))
-        assertEquals("None", tierWord(StepTier.UNDER))
-        assertEquals("Master", tierWord(StepTier.MASTER))
+        assertEquals("under goal", tierTimes(StepTier.UNDER))
+        assertEquals("1× goal", tierTimes(StepTier.BRONZE))
+        assertEquals("1.5× goal", tierTimes(StepTier.SILVER))
+        assertEquals("2.5× goal", tierTimes(StepTier.DIAMOND))
+        assertEquals("3× goal", tierTimes(StepTier.MASTER))
+        val names = StepTier.entries.map { it.name.lowercase() }
+        for (steps in listOf(null, 0.0, 5_000.0, 6_000.0, 9_500.0, 12_100.0, 15_000.0, 17_999.0, 18_000.0, 40_000.0)) {
+            val said = (toNextText(steps, 6_000) + " " + tierTimes(stepTier(steps, 6_000))).lowercase()
+            names.filter { it != "under" }.forEach { assertFalse("$steps says $it: $said", it in said) }
+        }
     }
 }

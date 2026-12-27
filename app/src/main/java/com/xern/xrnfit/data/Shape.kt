@@ -100,6 +100,24 @@ class Profile(context: Context) {
         get() = prefs.getInt("sleepGoalMin", 480)
         set(value) = prefs.edit().putInt("sleepGoalMin", value.coerceIn(240, 720)).apply()
 
+    /** The watch's calorie goal as the owner set it; null follows the steps goal ([energyGoalNow]). */
+    var energyGoal: Int?
+        get() = prefs.getInt("energyGoal", 0).takeIf { it > 0 }
+        set(value) = prefs.edit().putInt("energyGoal", value?.coerceIn(ENERGY_GOALS) ?: 0).apply()
+
+    /** Kilocalories from moving a step, over the two weeks before [energyPerStepDay] ([energyPerStep]); null until known. */
+    var energyPerStep: Double?
+        get() = prefs.getFloat("energyPerStep", 0f).toDouble().takeIf { it > 0 }
+        set(value) = prefs.edit().putFloat("energyPerStep", value?.toFloat() ?: 0f).apply()
+
+    /** The day [energyPerStep] was last worked out, so it is once a day. */
+    var energyPerStepDay: String
+        get() = prefs.getString("energyPerStepDay", "") ?: ""
+        set(value) = prefs.edit().putString("energyPerStepDay", value).apply()
+
+    /** The watch's calorie goal: the owner's, else what walking the steps goal burns ([energyGoalFor]). */
+    val energyGoalNow: Int get() = energyGoalFor(energyGoal, stepsGoal, energyPerStep)
+
     /** 0 until set. */
     var heightCm: Int
         get() = prefs.getInt("heightCm", 0)

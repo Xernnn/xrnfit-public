@@ -58,6 +58,7 @@ object IconPixels {
 
 object Upload {
     const val TYPE_NOTIFICATION_ICON = 50
+    const val TYPE_WATCHFACE = 16
     const val DEFAULT_CHUNK = 2048
 
     fun md5(bytes: ByteArray): ByteArray = MessageDigest.getInstance("MD5").digest(bytes)

@@ -35,8 +35,9 @@
     <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
-    <!-- The scale. Android's companion-device dialog finds it, so xrnfit never scans and never
-         needs location. -->
+    <!-- The scale and the watch. Android's companion-device dialog finds them, so xrnfit never scans
+         and never needs location; as their companion, xrnfit hears when they come near and may start
+         its services from the background. -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <!-- Without this, CompanionDeviceManager.associate throws IllegalStateException. -->
     <uses-feature android:name="android.software.companion_device_setup" android:required="true" />
@@ -53,6 +54,13 @@
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+
+    <!-- Guards the watch's alarms the owner's clock app, xrntool, asks for (watch/LentAlarmsProvider.kt). That app has another
+         key, and is granted this by its certificate (knownSigner). -->
+    <permission
+        android:name="com.xern.xrnfit.permission.ALARMS"
+        android:knownCerts="@array/clock_certs"
+        android:protectionLevel="signature|knownSigner" />
 
     <queries>
         <!-- App names for the watch's notifications, without asking to see every package. -->
@@ -141,6 +149,57 @@
             </intent-filter>
         </receiver>
 
+        <!-- The home-screen widgets: the day's ring or its count, alone or with the week. -->
+        <receiver
+            android:name=".widget.StepsWidget"
+            android:exported="false"
+            android:label="@string/widget_steps">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_steps" />
+        </receiver>
+        <receiver
+            android:name=".widget.StepsCountWidget"
+            android:exported="false"
+            android:label="@string/widget_steps_count">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_steps_count" />
+        </receiver>
+        <receiver
+            android:name=".widget.StepsWeekWidget"
+            android:exported="false"
+            android:label="@string/widget_steps_week">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_steps_week" />
+        </receiver>
+        <receiver
+            android:name=".widget.StepsCountWeekWidget"
+            android:exported="false"
+            android:label="@string/widget_steps_count_week">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_steps_count_week" />
+        </receiver>
+
+        <!-- A new day: the widgets go back to 0 and the watch to the goal. Set by xrnfit's own alarm. -->
+        <receiver
+            android:name=".sync.Midnight"
+            android:exported="false" />
+
         <!-- What Android's installer says of an update. Not exported: only the installer, through
              the app's own PendingIntent, reaches it. -->
         <receiver
@@ -153,9 +212,15 @@
             android:name=".scale.ScaleAnswer"
             android:exported="false" />
 
-        <!-- Android wakes this when the paired scale lights up. -->
+        <provider
+            android:name=".watch.LentAlarmsProvider"
+            android:authorities="com.xern.xrnfit.alarms"
+            android:exported="true"
+            android:permission="com.xern.xrnfit.permission.ALARMS" />
+
+        <!-- Android wakes this when the paired scale lights up, or the watch comes near. -->
         <service
-            android:name=".scale.ScalePresence"
+            android:name=".DevicePresence"
             android:exported="true"
             android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
             <intent-filter>

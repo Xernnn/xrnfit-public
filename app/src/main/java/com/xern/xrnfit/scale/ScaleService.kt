@@ -5,9 +5,7 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothManager
-import android.companion.AssociationInfo
 import android.companion.CompanionDeviceManager
-import android.companion.CompanionDeviceService
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -306,20 +304,5 @@ class ScaleAnswer : BroadcastReceiver() {
         /** [quiet]: answered on the weigh-in sheet, which shows the outcome itself. */
         fun intent(context: Context, id: String, save: Boolean, quiet: Boolean = false): Intent =
             Intent(context, ScaleAnswer::class.java).setAction(if (save) ACTION_SAVE else ACTION_NOT_ME).putExtra(EXTRA_ID, id).putExtra(EXTRA_QUIET, quiet)
-    }
-}
-
-/**
- * Android calls this when the paired scale lights up, even with xrnfit closed. Android 16 added
- * onDevicePresenceEvent, but 16 and 17 still send this one beside it whatever the app targets
- * (CDM's DevicePresenceProcessor sends both), and 14 and 15 send only this, so overriding just this
- * one starts one weighing a wake on every version.
- */
-class ScalePresence : CompanionDeviceService() {
-    @Deprecated("Android 16's onDevicePresenceEvent comes as well; this one alone reaches 14 and 15")
-    override fun onDeviceAppeared(associationInfo: AssociationInfo) {
-        val address = associationInfo.deviceMacAddress?.toString()?.uppercase(Locale.ROOT) ?: return
-        Log.i(TAG, "scale appeared")
-        ScaleService.start(this, address, woken = true)
     }
 }
