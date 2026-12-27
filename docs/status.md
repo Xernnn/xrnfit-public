@@ -1,5 +1,319 @@
 # xrnfit: status
 
+## 1.21.0 (build 56), 2026-12-24: finding, battery notices, removing a wrong sleep
+
+- Find phone from the watch and Find watch from its page, one notice each for a battery that won't
+  last the night and for a full one, and Remove night / Remove nap (feature-spec). No new permission,
+  and nothing new on the hub.
+- Tested on made-up files, a pretend ringer and hub. Not yet tried on the real watch and phone:
+  - Find phone: that it sounds with the phone on silent and the screen off, that the tap and the
+    watch's own stop end it, and that the watch stops looking when it is found on the phone.
+  - Find watch: that it buzzes until stopped, and that stopping it on the watch is reported.
+  - What the watch says of charging at 100 %, which the charged notice depends on.
+  - Health Connect: that the marker is taken beside the sleep, that a removed sleep's own record goes,
+    and that both hold after a reinstall.
+
+## 1.20.0 (build 55), 2026-12-23: Get up
+
+- The watch buzzes after 50 minutes without a walk (Watch page, Get up; feature-spec, "Get up").
+- Only events of the calendars under Quiet during hold it back: in a full calendar, all of
+  them together would leave it next to no time to buzz.
+- Tested on a pretend clock, watch, phone and hub. Not yet tried on the real watch: whether it
+  answers 2/78 and says worn and asleep rightly, whether its open day file reaches the last five
+  minutes at each round (on 18 Dec one round found none), how the buzz feels and that it goes off
+  after a walk, and how late HyperOS brings the alarm with the screen off.
+- Cost: a round for each 50 minutes sat, instead of waiting for the hourly one, which then moves:
+  about 4 to 8 more a day, 15 on one sat through from 9 to 21; walks without the phone can bring a
+  second within the 50 minutes, never a third.
+
+## 1.18.1 (build 53), 2026-12-23: a walk on the watch's faces within minutes
+
+- The faces' count lagged behind a walk. The phone's steps reached them only by way of the hub, with
+  an upload: hourly, or after a watch round that wrote something; and the first round to notice a walk
+  was itself up to an hour away. Over six days a phone record took 9 minutes (half of them) to 37
+  minutes (one in twenty) from its end to the hub, though Health Connect has it within about a minute.
+- xrnfit now counts today on the phone by the hub's rule while a walk goes on, and sends the faces a
+  count that rose (docs/watch-faces.md, "The steps a face shows"). The widgets and the app's steps
+  follow it. How steps are counted, and the goal, are as they were. No new permission.
+- Not yet tried on the phone: that it has the significant-motion sensor and rings it in a pocket,
+  how late HyperOS brings the walk's alarm with the screen off, and what a day of it costs in battery.
+
+## 1.17.0 (build 51), 2026-12-20: alarms on the watch for the clock app
+
+- xrnclk can have the watch ring: some minutes after an alarm nobody has stopped on the phone, or
+  in place of the phone for an event's alarm (`watch/LentAlarms.kt`; feature-spec, "Alarms").
+- Tested against a pretend watch: made, moved, taken back, a full watch, a link lost between
+  sending and the answer, ids numbered anew, the owner's own alarm at the same minute. Not yet
+  tried: the real watch taking one while its Alarms page is open, and how long it buzzes.
+
+## 1.16.3 (build 50), 2026-12-18: photos of the built-in faces, framed by hand
+
+- The owner, 18 Dec: the watch's three built-in faces still had no pictures. They have no file
+  anywhere and the watch sends none, so a photo is the way (the owner's choice over drawn ones or
+  Xiaomi's store). Picture used to keep a photo's middle, mostly wrist; it now opens the photo
+  under a frame in the screen's shape to drag and pinch (`ui/PhotoFrame.kt`, `ui/Framing.kt`), and
+  their tiles show the add-photo mark until they have one.
+- Seen on the phone after 1.16.2: a round found no file on the watch, where the rounds
+  just before had today's open one; the count stood on the copy kept then. When the
+  watch lists the open file is still to learn from its log.
+
+## 1.16.2 (build 49), 2026-12-18: the watch's count from its day file
+
+- 1.16.1's live reads don't give the day's count either. Reads said steps 0,
+  calories 0, heart rate 0 for their whole ten seconds, while the day's minute file held
+  steps: the live stats count from their start. They're gone, and live stats nothing asked for are
+  still stopped.
+- The watch lists the day's file while it's open, growing a minute at a time, and every round
+  fetches it; what 1.16.0's notes said (only after midnight or a restart) came from the restarts'
+  near-empty files of 17 Dec. After each round the watch's count of today is the sum of today's
+  minutes in its kept minute files (`watch/DaySteps.kt`), the floor `todaySteps` takes, and it goes
+  to the hub as before (at most every 30 minutes from the watch's service).
+- Rounds are an hour apart, and 20 minutes apart while the day's count climbs by 100 or more
+  between two: a walk shows within 20 minutes, a night or a desk costs what it did.
+- Known: the face put-back takes today's file in the first round after the link returns for a
+  restart, and that file is there after any reconnect. A face goes back only when an added one
+  showed at the link's loss and a built-in one shows now, which without a restart means one
+  picked on the watch while the link was down.
+
+## 1.16.1 (build 48), 2026-12-18: a calorie goal of the owner's, and the watch's steps read right
+
+- The owner, 18 Dec: the watch's calorie goal didn't match anything in xrnfit. It was
+  Gadgetbridge's 350 kcal for everyone. Me → Goals has Calories now: unless set, what walking the
+  steps goal burns, going by the kilocalories a step of the last two weeks' days on the hub
+  (`data/EnergyGoal.kt`, worked out once a day in `Moments`). The watch gets it with the steps goal
+  (8/0), again whenever it moves.
+- Live steps: on 1.16.0 reads took a first 8/47 of 0 though the watch had
+  counted steps. A read now waits up to 10 seconds for a count above 0, and takes 0 only when
+  nothing else came: just after midnight that's the day's true count. The first 8/47 of each read
+  goes to the log (steps, calories, heart rate, standing hours) to see what a 0 came with. The
+  Watch page shows no figure for a 0.
+- Data: the watch's count went to the hub after each read that raised it, every 10 minutes of a
+  walk, each waking the mobile radio. A read's count now waits 30 minutes after the last sent; the
+  uploads' own runs, already on the network, send it whenever it's new.
+- 1.16.0 on the phone answered 2/29 (27 entries, 21 shown, 6 hidden).
+
+## 1.16.0 (build 47), 2026-12-17: the watch's own steps, its menu, a device page, and no face that restarts it
+
+- The owner, 17 Dec: the steps still didn't sync, the watch still restarted onto Swirl, and the
+  Watch page and the watch's own menu could be better.
+- Steps: the watch lists a day's activity file only after midnight or a restart, so all day xrnfit
+  and the hub had the phone's count alone, and the faces showed it. xrnfit now reads the watch's
+  own running total live (8/45, the first 8/47, 8/46; `watch/LiveSteps.kt`) after each round, when
+  the Watch page opens and every 10 minutes while connected, never while a face goes on. Today's
+  figure is never fewer than it, in one place (`todaySteps`): the Health tab, the widgets, the
+  medals, the watch's goal and the faces' count. It also goes to the hub (`api/health/live`,
+  `WatchStepsUp`), whose day figure takes the higher of its records and it.
+- Restarts: tried one show at a time on 17 Dec, Horizon, Dial, Lantern and Cards restarted the
+  watch as they showed, and it came back on Swirl; eight faces ran without one
+  (`docs/watch-faces.md`). The app brings only those eight; the others, and Prism, untried, are held
+  back (`HELD_BACK`). After a restart xrnfit puts the face back (`watch/FaceRestore.kt`): today's
+  activity file in the first round after the link returns means a restart; a face goes back once
+  in six hours, so one that restarts the watch stays off.
+- The Watch page is laid out as Mi Fitness's device page: the watch, its figures (with the watch's
+  own steps) and Sync now, the Faces row, then rows: Health monitoring, Notifications, Alarms,
+  Watch menu and Device open pages of their own; Steps goal and Weather are picked in a sheet;
+  Forget watch is at the foot.
+- Watch menu: the watch's own menu as it lists it (2/29), each entry with a switch (none for
+  Settings) and a handle to drag it by, More's entries under their title; a tap offers Move up,
+  Move down, Into More or Out of More. Each change goes at once (2/30, as Gadgetbridge lays it
+  out) and the menu is read back. Shown only while the watch is connected.
+- Not yet seen on the phone: what this watch's 8/47 carries (1.16.1), and a drag by the handle.
+
+## 1.15.1 (build 46), 2026-12-17: the Faces row shows that it goes on
+
+- Seen on the phone with 1.15.0: the row ended its fourth tile at the card's edge, so the faces added
+  to the watch and Add, after its three built-in ones, were out of sight with nothing to say the row
+  scrolls. The added faces now come after the one showing and before the built-in ones, and the
+  tiles are sized so the last one seen is cut in half (`peekTile`).
+- Seen on the phone with 1.15.0, 17 Dec: a place picked in the sheet reached the hub and the watch
+  had its forecast a second later; Back and a tap outside close the face sheets; "Watch full" offers
+  the faces that may go and sends nothing; Put on again sent 144 KB in 39 s and 274 KB in 73 s; the
+  watch restarted once in eight switches and the link was back 16 s later (`docs/watch-faces.md`).
+
+## 1.15.0 (build 45), 2026-12-17: every pop-up as one sheet, the weather's place search, the Faces row
+
+- Every dialog, picker and menu was Material's: AlertDialogs, floating drop-downs, a bottom sheet
+  for the weigh-in. They are now one sheet (`ui/Popups.kt`): a rounded card at the foot of the
+  dimmed page, inset from the edges and above the keyboard, a heading, and pill buttons, Cancel
+  beside the main one. Pickers are rows with a check, the ⋮ menus rows, the date pickers, the alarm
+  clock, the month, the number pickers, the weigh-in, the face sheets and "Watch full" the same card.
+- The weather's place: five searches reached the hub on 17 Dec and no pick did. The search was a
+  small dialog whose places the keyboard covered. It is now a sheet with the field focused and the
+  places right under it, asked for 0.4 s after the typing stops; a search for words typed over is
+  cancelled and its answer never shown (`PlaceSearch`). Search on the keyboard asks again at once.
+  A pick showed nothing until both the hub kept it and its forecast came, swallowed every error, and
+  stopped if the page was left. Now (`choosePlace`) the row shows the place at once, the phone keeps
+  it as soon as the hub does (without the last place's weather) and sends it to the watch, the
+  forecast follows, the hub not keeping it says "Can't reach the server", and it runs in the app's
+  scope.
+- The Faces row: the large picture of the face showing and the made-up tiles are gone. One row of the
+  gallery's tiles, the face showing first and ringed; xrnfit's faces by their files' pictures; names
+  without "xrnfit ".
+- Not yet seen on the phone: the keyboard coming up with the place sheet on HyperOS, back and a tap
+  outside closing each sheet, the bars' icons over the dim, a pick reaching the hub and the watch.
+
+## 1.14.1 (build 44), 2026-12-17: a record timed in the future no longer ends the watch link
+
+- Seen 17 Dec: just after the watch restarted, it stamped a day summary an hour ahead. On
+  Android 14 a Health Connect record checks itself as it's made and throws for a time in the
+  future; that happened before the write, outside its catch, so the link ended, and the file, kept
+  to be written again, ended every connection after it for the hour. `WatchRecords.of` now leaves
+  out anything timed after now, a file whose records can't be made stays listed while the round
+  goes on, and nothing in a round but the link's own I/O ends the link.
+- The phone's log names each face sent, shown and deleted with the watch's answers, the faces
+  listed (which is showing, which are built in), and each weather send with the steps it carries.
+  The watch went away twice on 17 Dec just after its face changed; the next time shows where.
+
+## 1.14.0 (build 43), 2026-12-17: every one of xrnfit's faces to pick from, and a face that goes on in one run
+
+- The thirteen faces come with the app (`assets/faces/`; the test face Probe, which once restarted
+  the watch, stays out). The Watch page's Faces title has "All 13", a grid of every face by its own
+  picture: the one showing ringed, the others on the watch marked, a tap to put one on, show it, or
+  put it on again (Edge's 15 Dec build on the watch is replaced that way). `FacePut` does it in one
+  run: the watch's faces listed fresh, a face already there shown or deleted first, the upload,
+  the face looked for twice, then shown. With three added faces on the watch, nothing is sent and
+  the owner picks one of xrnfit's to take off; built-in faces and the one showing never are.
+- Nothing goes to the watch beside a face's parts: notifications, calls and medals wait and go
+  after, in order (a call can wait up to about 2.5 min behind Prism, the largest face).
+- An upload ends as soon as its link does, not 15 s later.
+- Seen 17 Dec on 1.12.0 before this: a refresh's documents came 2 or 3 at once from xrnfit, and the
+  hub took 15 to 17 s for each of three year-long ones together (half a second alone); the hub now
+  works a range out once until the health changes (xrnhub, `health.days_of`).
+- Not yet seen on the watch: the real room for added faces and what the watch answers when full,
+  deleting and putting the same id on again, a built-in face shown while the showing one is
+  replaced.
+
+## 1.13.0 (build 42), 2026-12-16: far fewer requests to the hub, a steadier watch link, the Watch page's own pages
+
+- Each open of the Health tab asked the hub for about 21 documents, past years included, and the
+  hub, one Python process on an old phone, queued them for 9 to 24 s each when several came at
+  once. `HubDocs` now keeps every page's documents in one place: a document is asked for only when
+  it's stale, once for every page that wants it, at most three at a time; this year's days stay
+  fresh for five minutes, a past day for a day and a whole past year for a week, and they're kept
+  on disk across starts. An upload marks the days it sent stale; a pull asks again for every year
+  the page shows, and an update asks again for everything. Stepping between days asks only for the
+  day stopped on, and a request nobody waits for any more is cut off. Moments asks only after an
+  upload that sent something, and a watch round uploads only when it brought something new.
+  Worked out from the code: about 21 requests per open became 8 to 10, and none on coming back
+  within a minute.
+- Signing in to another hub or account drops the documents kept from the last one.
+- The watch link: a watch that acknowledges frames but stops answering is let go after two
+  unanswered requests (an answer that comes after its request was given up on counts); reconnects
+  keep to their times while the phone sleeps (an alarm, not a delay); the service's notification
+  says what the link is doing. Notifications and a ringing call wait up to five minutes while the
+  watch connects or is away, and one the watch never acknowledged before a link died goes again
+  with the next; one taken back on the phone meanwhile doesn't.
+- The watch is a companion device (Devices, Watch companion, Allow), so Android brings xrnfit's
+  link back when the watch comes near.
+- Settings the watch didn't take are tried again; alarm edits are cleared only once the watch's
+  list shows them, and a new alarm can be deleted or changed straight away. SpO2, stress, the
+  alarms and the faces are read on connecting only when something waits for them; the face list is
+  read again after connecting and when the watch's faces change.
+- The Watch page: Notifications and the Log open as pages of their own, each alarm has a delete
+  button, and picking a face already on the watch says so.
+- Review fixes before release, each with a test: past years that never refreshed, a page joining a
+  request from before an upload, uploads without Health Connect access not marking what they sent,
+  the Watch page counted as open in the background, and work on the main thread at resume.
+- Not yet seen on the phone: the request counts, the companion row's Allow on HyperOS, and a
+  notification held across walking out of range.
+
+## 1.12.0 (build 41), 2026-12-16: the weather on the watch, xrnfit's count on the faces, nine more faces
+
+- The watch had no weather: Mi Fitness sent it, and xrnfit sent none. It now sends the hub's
+  (`GET /api/v1/weather`, from Open-Meteo) for a place picked on the Watch page (Weather, Place,
+  searched by name), as Gadgetbridge's XiaomiWeatherService does: now, today and six days, and 23
+  hours. It goes on connecting, when the watch asks, with each change of the day's steps, and with
+  each hourly round's new forecast; past 90 minutes the hub's "now" gives way to the hour's forecast.
+  Open-Meteo's codes become the watch's own up to 33, past which Gadgetbridge found a Xiaomi watch
+  crashes.
+- The faces showed the watch's own pedometer, which counts fewer steps than xrnfit (xrnfit takes the
+  higher of the watch and the phone for each quarter hour). A face reads no number the phone sets
+  but the weather's, so xrnfit's count for the day goes with the weather as its air quality's figure
+  (source 5031), and every face of xrnfit's reads that (`make_faces.py --steps xrnfit`, the
+  default): steps, medals, bars. Before a place is picked the weather is "Steps" with the count alone.
+- `WatchWeatherTest` pins every weather message's bytes against protoc's encoding of Gadgetbridge's
+  wear_weather.proto, and checks the codes, the wind, which "now" and which hours and days go, and
+  when each part is due.
+- Nine new faces (`tools/watchface/more_faces.py`): Horizon, Dial, Gauge, Spoken, Ink, Prism, Stars,
+  Lantern, Marquee, each changing with the hour, the battery or the time besides the steps. Dial is
+  the first with analog hands. `test_make_faces.py` checks every face reads xrnfit's count, Ink's
+  stencils cover its colour exactly, Spoken's full stop is one small hole, and Dial's hands turn
+  about its centre.
+- Not yet seen on the watch: five digits from 5031, today's high and low on a face, and the analog
+  hands. The Probe face (`--only probe`) shows all three, with the watch's own count beside xrnfit's.
+
+## 1.11.0 (build 40), 2026-12-15: a picture for every face
+
+- The watch sends no pictures of its faces, so the Faces tiles of faces xrnfit didn't draw were
+  blank. Now a face xrnfit puts on the watch keeps the picture its file carries (`FacePreview`), and
+  any other gets one with Picture: a file of the same face, or a photo. Add with a file of a face
+  already on the watch takes its picture and sends nothing.
+- `FacePreview` reads both kinds of face file: EasyFace's (a palette) and Xiaomi's (RGB565 and
+  alpha). `FacePreviewTest` checks xrnfit's Cards face against the picture it was built from, pixel
+  for pixel, and made-up files through every row filter and across strips. A face made by Xiaomi's
+  tools was read the same way on the laptop; it isn't in the repository.
+- A face made by Xiaomi's own tools carries a 320 × 385 preview, which 1.10.0 refused as "Not built
+  for this watch"; both sizes go now (`FaceFileTest`).
+
+## 1.10.0 (build 39), 2026-12-15: faces on the watch, and four of xrnfit's own
+
+- Watch page, Faces: the face showing large (xrnfit's own with today's figures), the others in a row
+  (a tap: Show, or Delete when the watch lets it go), then Add.
+- Add puts a face file on the watch: checked first (`FaceFile`: this watch's preview type and size,
+  not on the watch already), then 4/4 and a type-16 upload one part at a time (`FaceInstall`,
+  `WatchLink.sendDataPaced`), with progress on the tile. A face cut short is deleted at the next
+  connection. `WatchLinkTest` runs it against the pretend watch: one part in flight, the whole file
+  in order, resuming where the watch says, refusals sending nothing. `FaceFileTest` covers the checks.
+- Four faces of xrnfit's own (Edge, Cards, Ladder, Stack), made by `tools/watchface/make_faces.py`
+  and EasyFace's compiler under Wine (docs/watch-faces.md). Built and checked on the laptop;
+  installing one on the watch is the owner's first real test of the upload.
+- Not yet seen on the watch: how it shows an image list between two of its values (the tool assumes
+  the picture of the largest value reached, as m0tral's own faces use them), and whether the watch
+  restarts with a face from this compiler under Wine.
+
+## 1.9.0 (build 38), 2026-12-15: four widgets that fill their cells, streaks side by side, the watch's faces
+
+- The widgets were drawn at the size Android reported and shrunk to fit inside the cell when HyperOS's
+  cell had another shape. Now the card is the layout's own background, so it fills the cell, and the
+  picture is drawn at the upright one of the sizes the home screen gives (`pictureSize`,
+  `WidgetSizeTest`; each draw logs the size under `xrnfit-widget`).
+- Four widgets (`Look`): Steps ring, Steps and week (small); Steps ring and week, Steps and week rings
+  (wide). The ring fills its card and the count is larger; the week's bars have no goal line.
+- Colour streaks are one row of five: medal, the run now, the longest under it.
+- Watch page, Faces: the watch's faces (4/0), a tap shows one (4/1), delete (4/2) only one the
+  watch lets go and that isn't showing. `WatchFacesTest` checks the bytes against Gadgetbridge's
+  proto. Installing faces is left out: the RW5 Active's format has no open encoder, and an upload
+  needs one part in flight at a time or the watch keeps a half-written face that restarts it.
+
+## 1.8.0 (build 37), 2026-12-15: widgets, records, recaps, colour calendar, colour streaks, the watch's goal
+
+- Home-screen widgets: today's ring (2×2) and that with the week's rings (4×2), on a card, dark or
+  light with the phone, drawn by the app's own ring code (`widget/`). A tap opens Health.
+- After each upload (`sync/Moments.kt`): today and this week from the hub into `TodayStore`; the
+  widgets, the watch's goal and the alerts follow. Midnight puts both back (`sync/Midnight.kt`).
+- Records (notification channel "Records"): each new colour of the day, entering the top 10
+  ("#4") and beating the best day, each once a day, figures only, with the day's medal. Recaps
+  (channel "Recaps"): Sunday 20:00 the week's medals and best day; 31 December 20:00 the year.
+  `MomentsTest`.
+- The same alerts on the watch, each colour as its own made-up app (`com.xern.xrnfit.c1`…) whose
+  icon is that colour's medal.
+- The watch's steps goal follows the next colour's start (Watch page: Steps goal, Your goal or
+  Next colour), so its own step ring counts toward it; the log says "Goal 15,000 · Set".
+- Year recap page from a card on the Steps Year tab (and the 31 December notification): the
+  year's steps, its average day against the year before, days by colour, best day and month, the
+  goal streak and each colour's longest run, and its colour calendar.
+- Colour calendar (`YearDots`) on Year and, a strip a year, on All; a tap opens the day.
+- A streak a colour on the Steps tabs: the run now and the longest (`tierStreaks`). `TodayTest`.
+- The steps goal goes to the hub (`POST /api/health/goals`), for the laptop bar's ring.
+
+## 1.7.0 (build 36), 2026-12-15: tiers by colour, garnet, new rings, Best card, month drop-down
+
+- No tier names on screen; "1,840 to" and the next medal; no "/ 10,000" line.
+- Best card on Year and All (top 10 days, months, years; a tap opens it). `LeaderboardTest`.
+- Master is garnet (ruby into deep magenta) in place of the glossy black.
+- New big ring (`HeroRing`) and small ring (`DayRing`, one outer ring from 1× to 3×).
+- The Health page's day chooser drops down a month of day rings; a tap shows that day.
+
 ## 1.6.0 (build 35), 2026-12-09: master tier, going to a date, tier summaries (not released)
 
 - **Master step tier** from three times the steps goal (`MASTER_TIMES`), the ladder's next
@@ -12,7 +326,7 @@
   the nearest weighing) picked. `JumpTest`.
 - **Tier summary** in place of "days on goal": the period's medal from its average day and what
   that day still needs for the next tier, each tier's days as a row of medals, the period before's
-  in grey; a picked day and the Day tab show their medal and "1,840 to Gold"; the Health week
+  in grey; a picked day and the Day tab show their medal and "1,840 to" and the next medal (no tier names anywhere since 1.7.0); the Health week
   card's corner shows its tiers as small medals. `TierTallyTest`.
 - **Fixes from the round 5 and 7 review:** alarms go out as edits, deletions, then new alarms, so
   a full watch has room for a new one added with a deletion (`WatchSettingsTest`); "Added" is
@@ -421,4 +735,4 @@ On the JVM, `./gradlew :app:testDebugUnitTest` (331 tests at 1.1.0, 305 at 1.0.0
 - **Android 17 (targetSdk 37):** needs the watch's volume and Mute to work from a service started
   in the background, which Android 17 refuses for apps targeting it.
 - **Stored scale records (0x23):** not used; the one captured didn't decode plausibly.
-- The watch's weather (10/3) and other requests go unanswered; it doesn't seem to mind.
+- Some of the watch's own requests (its 10/3 among them) go unanswered; it doesn't seem to mind.

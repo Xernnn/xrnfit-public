@@ -1,5 +1,8 @@
 package com.xern.xrnfit.ui
 
+import com.xern.xrnfit.data.periodBackOf
+import com.xern.xrnfit.Landing
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +56,7 @@ import com.xern.xrnfit.data.stepTier
 import com.xern.xrnfit.data.ticked
 import com.xern.xrnfit.data.usualByNow
 import com.xern.xrnfit.data.walks
+import com.xern.xrnfit.sync.todaySteps
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -78,9 +82,27 @@ data class StepsDayView(
 @Composable
 fun StepsPage(onBack: () -> Unit) {
     val model = LocalModel.current ?: return
-    var tab by rememberSaveable { mutableStateOf("day") }
-    var back by rememberSaveable { mutableLongStateOf(0) } // how many days, weeks, months or years back
     val today = LocalDate.now()
+    // A recap's notification lands here on its week, or on its year's recap.
+    val landed = remember { Landing.takeSteps() }
+    val landedYear = landed?.removePrefix("recap:")?.toIntOrNull()
+    var tab by rememberSaveable { mutableStateOf(if (landed == "week") "week" else if (landedYear != null) "year" else "day") }
+    var back by rememberSaveable { mutableLongStateOf(landedYear?.let { (today.year - it).toLong().coerceAtLeast(0) } ?: 0) } // how many days, weeks, months or years back
+    var recap by rememberSaveable { mutableStateOf(landedYear) }
+    recap?.let { year ->
+        BackHandler { recap = null }
+        RecapPage(year, model.stepsGoal, onBack = { recap = null }) { t, d ->
+            recap = null
+            if (t == "day") {
+                tab = "day"
+                back = backOf(d, today) ?: 0
+            } else {
+                tab = t
+                back = periodBackOf(t, today, d)
+            }
+        }
+        return
+    }
     val pick: (String) -> Unit = { tab = it; back = 0 }
     val step: (Long) -> Unit = { back = stepBack(back, it) }
     val jump: (LocalDate) -> Unit = { back = backOf(it, today) ?: 0 }
@@ -92,15 +114,21 @@ fun StepsPage(onBack: () -> Unit) {
             val history = rememberDoc<StepsDoc>("api/v1/health/steps?from=${day.minusDays(56)}&to=${day.minusDays(1)}&every=30", everyMs = 60 * 60_000L)
             val now = if (day == today) System.currentTimeMillis() else midnightOf(day.plusDays(1)) - 1
             val d = days.value?.days?.firstOrNull()
+            // Today never fewer than the watch's own count, as the Health page has it.
+            val ownSteps = rememberOwnSteps()
+            val total = if (day == today) todaySteps(d?.steps, ownSteps, today) else d?.steps
             val view = StepsDayView(
-                day, today, minutes.value.minutes(), d?.steps, model.stepsGoal, d?.distance, d?.activeEnergy,
+                day, today, minutes.value.minutes(), total, model.stepsGoal, d?.distance, d?.activeEnergy,
                 usualByNow(history.value.minutes(), now, ZoneId.systemDefault()), now,
             )
             CompositionLocalProvider(LocalPageProblem provides problemOf(minutes, days)) {
                 StepsDayContent(view, tab, pick, step, minutes.loading, { minutes.refresh(); days.refresh() }, onBack, jump)
             }
         }
-        else -> TotalsTab(Amount.STEPS, tab, TABS, back, model.stepsGoal, pick, step, onBack) { back = it }
+        else -> TotalsTab(Amount.STEPS, tab, TABS, back, model.stepsGoal, pick, step, onBack, { back = it }, openDay = { d ->
+            tab = "day"
+            back = backOf(d, today) ?: 0
+        }, onRecap = { recap = it })
     }
 }
 
@@ -133,8 +161,7 @@ fun StepsDayContent(
                     val tier = stepTier(total, v.goal)
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(count(total), Modifier.weight(1f), style = Type.hero, color = tierInk(tier))
-                        Text("/ ${count(v.goal.toDouble())}", Modifier.padding(bottom = 8.dp), style = Type.label, color = colors.muted)
-                        if (ticked(tier)) Icon(Icons.Filled.Check, tierName(tier), Modifier.padding(start = 4.dp, bottom = 8.dp).size(16.dp), tint = tierInk(tier))
+                        if (ticked(tier)) Icon(Icons.Filled.Check, tierLabel(tier), Modifier.padding(start = 4.dp, bottom = 8.dp).size(16.dp), tint = tierInk(tier))
                     }
                     TierLine(total, v.goal, Modifier.padding(top = 2.dp))
                 }

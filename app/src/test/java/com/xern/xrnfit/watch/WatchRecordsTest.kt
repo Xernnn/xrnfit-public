@@ -8,8 +8,11 @@ import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import com.xern.xrnfit.watch.activity.ActivityFile
+import com.xern.xrnfit.watch.activity.DaySummary
 import com.xern.xrnfit.watch.activity.FileId
 import com.xern.xrnfit.watch.activity.Fixtures
+import com.xern.xrnfit.watch.activity.ManualKind
+import com.xern.xrnfit.watch.activity.ManualSample
 import com.xern.xrnfit.watch.activity.Minute
 import com.xern.xrnfit.watch.activity.Night
 import com.xern.xrnfit.watch.activity.Parsed
@@ -99,5 +102,30 @@ class WatchRecordsTest {
         assertEquals("xw-kcal-${(at - at % 60) / 60}", kcal.metadata.clientRecordId)
         // 0 means not measured; 120% and 5 km in a minute aren't possible: none of them become records.
         assertEquals(listOf(97.0), r.filterIsInstance<OxygenSaturationRecord>().map { it.percentage.value })
+    }
+
+    @Test fun nothing_the_watch_times_after_now_becomes_a_record() {
+        // Just after it restarted, the watch stamped a summary an hour ahead. Made into a record it
+        // threw on Android 14 (Health Connect refuses a time in the future as the record is made),
+        // which ended the link, and every link after it until the hour had passed.
+        val now = System.currentTimeMillis() / 1000
+        val ahead = now + 3600
+        val id = FileId(now - 7200, 44, 5, 0, 0, 1)
+        val summary = Parsed.Summary(id, DaySummary(ahead, steps = 100, restingHeartRate = 58, minHeartRate = 50, maxHeartRate = 120, avgHeartRate = 70))
+        val minutes = Parsed.Minutes(id, listOf(
+            Minute(now - 120, steps = 30, heartRate = 90, spo2 = 97, stress = null, activeKcal = 2, distanceM = 20),
+            Minute(ahead, steps = 40, heartRate = 95, spo2 = 98, stress = null, activeKcal = 3, distanceM = 25),
+        ))
+        val night = Parsed.Sleep(id, Night(ahead, ahead + 3600, emptyList(), listOf(ahead + 60 to 60), false))
+        val manual = Parsed.Manual(id, listOf(ManualSample(now - 60, ManualKind.HEART_RATE, 70), ManualSample(ahead, ManualKind.SPO2, 96)))
+
+        val made = WatchRecords.of(listOf(summary, minutes, night, manual), version = 1)
+
+        assertTrue(made.none { it is RestingHeartRateRecord || it is SleepSessionRecord })
+        assertEquals(listOf(30L), made.filterIsInstance<StepsRecord>().map { it.count })
+        assertEquals(listOf(20.0), made.filterIsInstance<DistanceRecord>().map { it.distance.inMeters })
+        assertEquals(listOf(2.0), made.filterIsInstance<ActiveCaloriesBurnedRecord>().map { it.energy.inKilocalories })
+        assertEquals(listOf(97.0), made.filterIsInstance<OxygenSaturationRecord>().map { it.percentage.value })
+        assertEquals(listOf(70L, 90L), made.filterIsInstance<HeartRateRecord>().flatMap { h -> h.samples.map { it.beatsPerMinute } }.sorted())
     }
 }

@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CancellationException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -90,6 +91,34 @@ fun yearSpans(first: LocalDate, today: LocalDate): List<Pair<LocalDate, LocalDat
         val from = LocalDate.of(y, 1, 1)
         from to minOf(LocalDate.of(y, 12, 31), today)
     }
+
+/**
+ * Every day [paths] (a year each, [yearSpans]) hold, in order, each year asked for through [fetch];
+ * one that fails gives its last answer ([kept]) instead, and the failure's message comes back beside
+ * the days. [force] (a pull) has every year asked for again, past ones too: a past year can change on
+ * the hub by other ways than this phone's uploads (the laptop's history import, a deletion there).
+ */
+suspend fun daysOfYears(
+    paths: List<String>,
+    force: Boolean,
+    fetch: suspend (path: String, force: Boolean) -> DaysDoc,
+    kept: suspend (path: String) -> DaysDoc?,
+): Pair<List<HealthDay>, String?> {
+    val got = ArrayList<HealthDay>()
+    var failed: String? = null
+    for (path in paths) {
+        val doc = try {
+            fetch(path, force)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = e.message
+            kept(path)
+        }
+        doc?.let { got += it.days }
+    }
+    return got to failed
+}
 
 /** One tier of readings: values from the tier before up to, not including, [below]. */
 data class Tier(val label: String, val below: Double)
@@ -296,3 +325,33 @@ fun wholeShares(counts: IntArray): IntArray {
     return out
 }
 
+
+// ---- leaderboards ---------------------------------------------------------------------------------
+
+/** The [n] highest days, highest first; of two equal days the earlier ranks higher. */
+fun topDays(days: List<Pair<LocalDate, Double?>>, n: Int = 10): List<Pair<LocalDate, Double>> =
+    days.mapNotNull { (d, v) -> v?.takeIf { it.isFinite() && it > 0 }?.let { d to it } }
+        .sortedWith(compareByDescending<Pair<LocalDate, Double>> { it.second }.thenBy { it.first })
+        .take(n)
+
+/** Fewest days with a figure a month needs to be ranked, so a month of two big days can't top it. */
+const val LEAST_DAYS_A_MONTH = 7
+
+/** Fewest days with a figure a year needs to be ranked. */
+const val LEAST_DAYS_A_YEAR = 30
+
+/** The [n] months with the highest average day, highest first; a month needs [least] days with a figure. */
+fun topMonths(days: List<Pair<LocalDate, Double?>>, n: Int = 10, least: Int = LEAST_DAYS_A_MONTH): List<Pair<YearMonth, Double>> =
+    ranked(days, n, least) { YearMonth.from(it) }
+
+/** The [n] years with the highest average day, highest first; a year needs [least] days with a figure. */
+fun topYears(days: List<Pair<LocalDate, Double?>>, n: Int = 10, least: Int = LEAST_DAYS_A_YEAR): List<Pair<Int, Double>> =
+    ranked(days, n, least) { it.year }
+
+private fun <K : Comparable<K>> ranked(days: List<Pair<LocalDate, Double?>>, n: Int, least: Int, key: (LocalDate) -> K): List<Pair<K, Double>> =
+    days.mapNotNull { (d, v) -> v?.takeIf { it.isFinite() && it > 0 }?.let { d to it } }
+        .groupBy { key(it.first) }
+        .filterValues { it.size >= least }
+        .map { (k, ds) -> k to ds.map { it.second }.average() }
+        .sortedWith(compareByDescending<Pair<K, Double>> { it.second }.thenBy { it.first })
+        .take(n)

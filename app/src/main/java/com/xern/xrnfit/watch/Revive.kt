@@ -8,11 +8,12 @@ import android.util.Log
  * (Autostart off, nothing else brings it back until the app is opened), a few times with growing
  * waits, then left alone until the app is opened.
  *
- * What lets a job in the background start a foreground service on Android 15: the scale's pairing.
- * Android exempts an app with a companion-device association that holds
- * REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND or REQUEST_COMPANION_RUN_IN_BACKGROUND
- * (ActiveServices, REASON_COMPANION_DEVICE_MANAGER). It needs the association only, not the scale
- * nearby. Without it the start throws and counts as a try like any other.
+ * What lets a job in the background start a foreground service on Android 15: a companion-device
+ * association, the scale's or the watch's ([WatchAssociation]). Android exempts an app with one that
+ * holds REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND or REQUEST_COMPANION_RUN_IN_BACKGROUND
+ * (ActiveServices, REASON_COMPANION_DEVICE_MANAGER). It needs the association only, not the device
+ * nearby. Without one the start throws and counts as a try like any other. The watch's association
+ * also brings the service back by itself when the watch comes near, without waiting for this job.
  *
  * [tries] are starts in a row that didn't hold: one that did is running at the next look, which
  * clears them. So a service HyperOS kills again each time is tried [MAX_TRIES] times, not every hour.
@@ -65,6 +66,7 @@ internal object WatchRevive {
                 val text = if (asked) "Link started again" else "Link start refused"
                 val kind = if (asked) WatchEvent.Kind.CONNECTED else WatchEvent.Kind.AWAY
                 runCatching { WatchLog(context).add(WatchEvent(now, kind, text, "${next.tries} of ${Revival.MAX_TRIES}")) }
+                    .onFailure { Log.w(TAG, "can't write the Watch page's log: ${it.javaClass.simpleName}") }
             }
             Revival.Do.WAIT -> Log.i(TAG, "service not running: next try later")
             Revival.Do.GIVEN_UP -> Log.i(TAG, "service not running: left until the app is opened")

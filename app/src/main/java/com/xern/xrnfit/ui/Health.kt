@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -95,16 +98,20 @@ import com.xern.xrnfit.data.latestAgainst
 import com.xern.xrnfit.data.spansOf
 import com.xern.xrnfit.data.stepBack
 import com.xern.xrnfit.data.stepTier
-import com.xern.xrnfit.data.toNextText
 import com.xern.xrnfit.data.ticked
 import com.xern.xrnfit.data.trendOf
 import com.xern.xrnfit.data.weekOf
 import com.xern.xrnfit.data.weekTitle
 import com.xern.xrnfit.data.weighedWhen
 import com.xern.xrnfit.health.HealthData
+import com.xern.xrnfit.sync.hides
+import com.xern.xrnfit.sync.TodayStore
+import com.xern.xrnfit.sync.moreSteps
+import com.xern.xrnfit.sync.todaySteps
 import com.xern.xrnfit.watch.WatchNow
 import com.xern.xrnfit.watch.WatchPrefs
 import com.xern.xrnfit.watch.WatchState
+import com.xern.xrnfit.watch.WatchSteps
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -158,11 +165,34 @@ data class HealthView(
 )
 
 /** How far back the current streak is counted: the most days the hub's /days gives in one answer. */
-private const val STREAK_DAYS = 400L
+const val STREAK_DAYS = 400L
+
+/**
+ * The cards' days, [from] to [to], out of the streak's days (from [streakFrom]); null when the
+ * streak's don't reach back to [from], and the cards ask for their own.
+ */
+fun cardDays(streak: List<HealthDay>?, streakFrom: LocalDate, from: LocalDate, to: LocalDate): List<HealthDay>? {
+    if (from < streakFrom) return null
+    val (first, last) = from.toString() to to.toString()
+    return streak?.filter { it.date >= first && it.date <= last }
+}
 
 enum class Metric { STEPS, HEART, SLEEP, WEIGHT, FAT, SPO2, STRESS, DISTANCE, ENERGY }
 
 fun dayLetter(day: LocalDate): String = dayLetterOf(day)
+
+/**
+ * What the phone itself knows of today's steps beside the hub's figure: the watch's own count from
+ * its files or the phone's latest count, whichever is more, as the watch's faces have it. The watch
+ * service's, or, until it has them in this process, those kept with today's figures.
+ */
+@Composable
+fun rememberOwnSteps(): WatchSteps? {
+    val context = LocalContext.current
+    val said by WatchState.flow.collectAsState()
+    val kept = remember { runCatching { TodayStore(context).load() }.getOrNull() }
+    return moreSteps(said.watchSteps ?: kept?.watch, said.localSteps ?: kept?.local)
+}
 
 @Composable
 fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () -> Unit = {}) {
@@ -174,17 +204,24 @@ fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () ->
     val isToday = back == 0L
     val (monday, sunday) = weekOf(day)
     val now = rememberDoc<HealthNow>("api/v1/health")
-    // Keyed on the week, not the day, so stepping through a week's days asks for nothing new.
-    val days = rememberDoc<DaysDoc>("api/v1/health/days?from=${monday.minusDays(35)}&to=${minOf(sunday, today)}")
+    // The current streak's days, keyed on today; today comes from the live answer.
+    val streakFrom = today.minusDays(STREAK_DAYS - 1)
+    val streakDays = rememberDoc<DaysDoc>("api/v1/health/days?from=$streakFrom&to=$today")
+    // The cards' days, from 35 before the week to its end: taken out of the streak's while they're in
+    // it, so stepping through the weeks asks for nothing new; asked for apart only further back.
+    val weekFrom = monday.minusDays(35)
+    val weekTo = minOf(sunday, today)
+    val ownDays = if (weekFrom < streakFrom) rememberDoc<DaysDoc>("api/v1/health/days?from=$weekFrom&to=$weekTo") else null
+    val daysDoc = ownDays ?: streakDays
+    val shownDays = remember(daysDoc.value, weekFrom, weekTo) {
+        if (ownDays != null) ownDays.value?.days else cardDays(streakDays.value?.days, streakFrom, weekFrom, weekTo)
+    }
     val heart = rememberDoc<HeartDoc>("api/v1/health/heart-rate?from=$day&to=$day")
     val weights = rememberDoc<WeightDoc>("api/v1/health/weight?from=${monday.minusDays(90)}&to=$today")
     val minutes = rememberDoc<StepsDoc>("api/v1/health/steps?from=$day&to=$day&every=1")
     val spo2 = rememberDoc<Spo2Doc>("api/v1/health/spo2?from=$day&to=$day")
     val stress = rememberDoc<StressDoc>("api/v1/health/stress?from=$day&to=$day")
     val nights = rememberDoc<SleepDoc>("api/v1/health/sleep?from=$day&to=$day")
-    // The current streak's days, keyed on today; past days barely change, today comes from the live answer.
-    val streakFrom = today.minusDays(STREAK_DAYS - 1)
-    val streakDays = rememberDoc<DaysDoc>("api/v1/health/days?from=$streakFrom&to=$today", everyMs = 30 * 60_000L)
     val allowHealth = rememberHealthAsk()
     val watch by WatchState.flow.collectAsState()
     val watchPrefs = remember(watch) { WatchPrefs(context) }
@@ -196,32 +233,37 @@ fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () ->
         }
     }
     val doc = now.value
-    val byDate = days.value?.days.orEmpty().associateBy { it.date }
+    val byDate = shownDays.orEmpty().associateBy { it.date }
     val shown = byDate[day.toString()]
     // An answer kept from another day isn't today's.
-    val live = if (isToday && doc?.today == today.toString()) doc else null
-    val stepsByDate = remember(streakDays.value, days.value, doc) {
+    val docToday = doc?.takeIf { it.today == today.toString() }
+    val live = if (isToday) docToday else null
+    // Today's count is never fewer than the watch's own, as the widgets and the watch's faces have it.
+    val ownSteps = rememberOwnSteps()
+    val todayCount = todaySteps(docToday?.steps ?: byDate[today.toString()]?.steps, ownSteps, today)
+    val stepsByDate = remember(streakDays.value, shownDays, doc, ownSteps) {
         buildMap<LocalDate, Double?> {
-            (streakDays.value?.days.orEmpty() + days.value?.days.orEmpty()).forEach { d ->
+            (streakDays.value?.days.orEmpty() + shownDays.orEmpty()).forEach { d ->
                 runCatching { LocalDate.parse(d.date) }.getOrNull()?.let { put(it, d.steps) }
             }
-            if (doc?.today == today.toString() && doc.steps != null) put(today, doc.steps)
+            todaySteps(docToday?.steps ?: get(today), ownSteps, today)?.let { put(today, it) }
         }
     }
-    val run = if (day < streakFrom || (streakDays.value == null && days.value == null)) null else streak(stepsByDate, model.stepsGoal, day, today)
+    val run = if (day < streakFrom || (streakDays.value == null && shownDays == null)) null else streak(stepsByDate, model.stepsGoal, day, today)
     // Where the run starts: back from the day, or from the day before while today isn't on goal yet.
     val runEnd = if (day == today && stepTier(stepsByDate[day], model.stepsGoal) == StepTier.UNDER) day.minusDays(1) else day
-    val daySleeps = sleepDays(nights.value?.sessions.orEmpty().filter { it.day == day.toString() }).firstOrNull().orEmpty()
+    val removed = rememberRemovedSleeps()
+    val daySleeps = sleepDays(nights.value?.sessions.orEmpty().filter { it.day == day.toString() && !removed.hides(it) }).firstOrNull().orEmpty()
     val linked = watchPrefs.ready && (watch.status == WatchNow.Status.CONNECTED || watch.status == WatchNow.Status.CONNECTING)
     val view = HealthView(
         today = today,
         day = day,
         sync = freshness(linked, watchPrefs.lastSync, clockNow),
         syncedAt = watchPrefs.lastSync,
-        problem = problemOf(now, days),
-        steps = live?.steps ?: shown?.steps,
+        problem = problemOf(now, daysDoc),
+        steps = if (isToday) todayCount else shown?.steps,
         stepsGoal = model.stepsGoal,
-        sleep = live?.sleep?.takeIf { it.day == day.toString() } ?: nightOf(daySleeps),
+        sleep = live?.sleep?.takeIf { it.day == day.toString() && !removed.hides(it) } ?: nightOf(daySleeps),
         sleepGoalMin = model.sleepGoalMin,
         sleeps = daySleeps,
         resting = live?.heartRate?.resting ?: shown?.heartRate?.resting,
@@ -230,7 +272,7 @@ fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () ->
         // Today's ring in the week is today's live figure, as the big ring is.
         week = datesFrom(monday, sunday).map { d ->
             val hd = byDate[d.toString()]
-            d to if (d == today && doc?.steps != null) (hd ?: HealthDay(d.toString())).copy(steps = doc.steps) else hd
+            d to if (d == today && todayCount != null) (hd ?: HealthDay(d.toString())).copy(steps = todayCount) else hd
         },
         weighings = weights.value?.weighings.orEmpty(),
         // Until every kind is allowed, including the ones this version added, so nothing waits unseen.
@@ -240,7 +282,7 @@ fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () ->
         energy = live?.activeEnergy ?: shown?.activeEnergy,
         spo2 = spo2.value.points(),
         stress = stress.value.points(),
-        days = days.value?.days.orEmpty(),
+        days = shownDays.orEmpty(),
         halves = halfHours(minutes.value.minutes(), day).toList(),
         weightGoal = model.weightGoalKg,
         nowShare = if (isToday) clockShare(clockNow, today, ZoneId.systemDefault()) else null,
@@ -253,7 +295,7 @@ fun HealthTab(open: (Metric) -> Unit, weighIn: (() -> Unit)?, openDevices: () ->
         onRefresh = {
             model.syncWatch()
             model.uploadNow()
-            listOf(now, days, heart, weights, minutes, spo2, stress, nights, streakDays).forEach { it.refresh() }
+            listOfNotNull(now, ownDays, heart, weights, minutes, spo2, stress, nights, streakDays).forEach { it.refresh() }
         },
         open = open,
         allowHealth = allowHealth,
@@ -282,7 +324,7 @@ fun HealthContent(
     // Weight and body fat as they stood at the end of the day shown.
     val asOf = remember(v.weighings, v.day) { v.weighings.filter { (epochOf(it.at) ?: Long.MAX_VALUE) < endOfDay } }
     Page(refreshing, onRefresh) {
-        item { HealthBar(v, step, openDevices) }
+        item { HealthBar(v, step, pickDay, openDevices) }
         if (v.needsHealthAccess) item { AllowHealthCard(allowHealth) }
         item { Hero(v, step) { open(Metric.STEPS) } }
         item { WeekGoals(v, step, pickDay) { open(Metric.STEPS) } }
@@ -326,13 +368,25 @@ fun HealthContent(
  * for how fresh the watch's data is (green, amber when stale, grey without the watch), which opens Devices.
  */
 @Composable
-private fun HealthBar(v: HealthView, step: (Long) -> Unit, openDevices: () -> Unit) {
+private fun HealthBar(v: HealthView, step: (Long) -> Unit, pickDay: (LocalDate) -> Unit, openDevices: () -> Unit) {
+    var month by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(52.dp).padding(start = 2.dp), Alignment.CenterStart) { AppTile(30.dp) }
             Row(Modifier.weight(1f).swipeStep(step), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 IconButton({ step(-1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Day before", tint = colors.text) }
-                Text(dayTitle(v.day, v.today), Modifier.widthIn(min = 104.dp), style = Type.cardTitle, color = colors.text, textAlign = TextAlign.Center, maxLines = 1)
+                Box {
+                    Row(
+                        Modifier.widthIn(min = 104.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Show the month") { month = true }
+                            .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(dayTitle(v.day, v.today), style = Type.cardTitle, color = colors.text, textAlign = TextAlign.Center, maxLines = 1)
+                        Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(20.dp), tint = colors.muted)
+                    }
+                    MonthDrop(month, { month = false }, v.day, v.today, v.stepsGoal, v.week.associate { (d, hd) -> d to hd?.steps }, pickDay)
+                }
                 val later = v.day < v.today
                 IconButton({ step(1) }, enabled = later) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Day after", tint = if (later) colors.text else colors.faint)
@@ -423,26 +477,26 @@ private fun ChangePill(c: Change?) {
 // ---- the top --------------------------------------------------------------------------------------
 
 /**
- * The day's steps ring, Google Fit's: it laps past the goal, in the day's tier colour, with a tick
- * on a gold, diamond or master day. A swipe across it goes to the day before or after.
+ * The day's steps ring: it laps past the goal, in the day's tier colour, with a rim from the goal
+ * on and dots then stars round it the higher the tier ([HeroRing]). A swipe across it goes to the
+ * day before or after.
  */
 @Composable
 private fun Hero(v: HealthView, step: (Long) -> Unit, onClick: () -> Unit) {
     val steps = v.steps ?: 0.0
     val tier = stepTier(steps, v.stepsGoal)
-    val color = tierColor(tier)
     val ink = tierInk(tier)
-    val share = (steps / v.stepsGoal.coerceAtLeast(1)).toFloat()
+    // The top tier's figure is drawn in its garnet, as its ring is.
+    val figure = if (tier == StepTier.MASTER) Type.hero.copy(brush = Brush.linearGradient(colors.masterText)) else Type.hero.copy(color = ink)
     Box(Modifier.fillMaxWidth().swipeStep(step)) {
-        Box(Modifier.align(Alignment.Center).size(220.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick), Alignment.Center) {
-            Rings(listOf(share to color), Modifier.size(220.dp), stroke = 20.dp, label = "Steps ${count(steps)} of ${count(v.stepsGoal.toDouble())}")
+        HeroRing(
+            steps, v.stepsGoal,
+            Modifier.align(Alignment.Center).size(256.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            label = "Steps ${count(steps)} of ${count(v.stepsGoal.toDouble())}",
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(count(steps), style = Type.hero, color = ink)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (ticked(tier)) Icon(Icons.Filled.Check, tierName(tier), Modifier.size(16.dp), tint = ink)
-                    Text("/ ${count(v.stepsGoal.toDouble())}", style = Type.label, color = colors.muted)
-                }
-                Text(toNextText(steps, v.stepsGoal), Modifier.padding(top = 2.dp), style = Type.small, color = colors.faint, maxLines = 1)
+                Text(count(steps), style = figure)
+                ToNextLine(steps, v.stepsGoal, Type.label, colors.muted, 14.dp, Modifier.padding(top = 2.dp))
             }
         }
         v.streak?.takeIf { it > 0 }?.let { n ->
@@ -455,7 +509,7 @@ private fun Hero(v: HealthView, step: (Long) -> Unit, onClick: () -> Unit) {
 }
 
 /**
- * The week of the day shown, Monday to Sunday, a ring a day in its tier colour (ticked on gold, diamond and master days),
+ * The week of the day shown, Monday to Sunday, a ring a day in its tier colour ([DayRing]),
  * with each tier's days as small medals. A ring picks its day; the arrows and a swipe go a week back or on.
  */
 @Composable
@@ -483,7 +537,7 @@ private fun WeekGoals(v: HealthView, step: (Long) -> Unit, pickDay: (LocalDate) 
                         .padding(horizontal = 5.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    DayRing(d?.steps, v.stepsGoal, Modifier.size(32.dp), future = future)
+                    DayRing(d?.steps, v.stepsGoal, Modifier.size(36.dp), future = future)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         dayLetter(day),

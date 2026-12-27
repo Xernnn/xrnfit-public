@@ -61,7 +61,7 @@ class UploadJob : JobService() {
             var again: Boolean
             // Asked for while this one ran: once more here, since scheduling it would have stopped this one.
             do {
-                again = upload()
+                again = upload(hourly = params.jobId == HOURLY)
             } while (now && !again && turns.next())
             if (now && again) turns.ended()
             jobFinished(params, again)
@@ -70,9 +70,17 @@ class UploadJob : JobService() {
     }
 
     /** One upload, then a look for a new build; true when it's worth trying again soon. */
-    private suspend fun upload(): Boolean = try {
+    private suspend fun upload(hourly: Boolean): Boolean = try {
         val outcome = Uploader(this@UploadJob).run()
         Log.i(TAG, Uploader.describe(outcome))
+        // Today as the hub now has it: the widgets, the watch's goal, and any record or recap due.
+        // With nothing sent the hub's figures are as they were: the hourly one still brings the weather.
+        if (outcome is Outcome.Done) {
+            when {
+                outcome.sent.any || Moments.due(this@UploadJob) -> Moments.run(this@UploadJob)
+                hourly -> Moments.weather(this@UploadJob)
+            }
+        }
         if (outcome != Outcome.NotSignedIn && outcome != Outcome.LoginRefused) lookForUpdate()
         when (afterUpload(outcome)) {
             After.RETRY -> true
@@ -146,6 +154,19 @@ class UploadJob : JobService() {
                 jobs(context).schedule(job(context, HOURLY).setPeriodic(EVERY_MS, WINDOW_MS).setPersisted(true).build())
             }
             NotificationManagerCompat.from(context).cancel(SIGNED_OUT, 1)
+        }
+
+        /**
+         * Whether a watch round left anything for the hub: records Health Connect took
+         * ([recordsWritten]), or stress records the hub doesn't have as they are ([stressUnsent]).
+         * A round that brought nothing new (no file, or today's file again as it was) uploads nothing.
+         */
+        fun uploadAfterRound(recordsWritten: Int, stressUnsent: Int): Boolean = recordsWritten > 0 || stressUnsent > 0
+
+        /** After a watch round that wrote [recordsWritten] records: an upload, when there's anything new for the hub. */
+        fun afterRound(context: Context, recordsWritten: Int) {
+            val stress = if (recordsWritten > 0) 0 else runCatching { Uploader(context).unsentStress() }.getOrDefault(1)
+            if (uploadAfterRound(recordsWritten, stress)) now(context)
         }
 
         /** Not while signed out: nothing would go, and there's nothing new to say. While one runs, it goes again after. */

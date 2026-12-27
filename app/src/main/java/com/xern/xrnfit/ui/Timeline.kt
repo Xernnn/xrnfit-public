@@ -128,7 +128,7 @@ private fun Strip(
     val shade = colors.sleep.copy(alpha = 0.12f)
     val track = colors.card2
     val pickLine = colors.muted
-    val g = gloss()
+    val g = garnet()
     Canvas(Modifier.fillMaxWidth().height(36.dp).semantics { contentDescription = "Half hours through the day" }) {
         drawRoundRect(track.copy(alpha = 0.5f), Offset.Zero, size, CornerRadius(6.dp.toPx()))
         if (now != null && now < 1f) drawLine(pickLine.copy(alpha = 0.5f), Offset(now * size.width, 0f), Offset(now * size.width, size.height), 1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())))
@@ -148,7 +148,7 @@ private fun Strip(
             if (bars) {
                 // From the bottom up, at least a dot's height, never below the row.
                 val h = (size.height - y(r.second)).coerceAtLeast(w)
-                if (own == g.black) masterBar(g, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2), tint.alpha)
+                if (own == g.base) masterBar(g, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2), tint.alpha)
                 else drawRoundRect(tint, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2))
             } else {
                 val top = y(r.second)

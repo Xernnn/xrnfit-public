@@ -15,7 +15,7 @@ class FetchRoundsTest {
     private fun rounds(nudges: Channel<Unit>, forMs: Long = 300, during: (Int) -> Unit = {}): Int = runBlocking {
         var n = 0
         val job = launch {
-            fetchRounds(nudges, hour) {
+            fetchRounds(nudges, { hour }) {
                 n++
                 during(n)
             }

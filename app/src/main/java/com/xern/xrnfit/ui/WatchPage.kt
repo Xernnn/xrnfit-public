@@ -1,5 +1,48 @@
 package com.xern.xrnfit.ui
 
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.viewModelScope
+import com.xern.xrnfit.data.choosePlace
+import com.xern.xrnfit.data.placesFrom
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.verticalScroll
+import com.xern.xrnfit.data.WeatherPlace
+import com.xern.xrnfit.data.WeatherStore
+import com.xern.xrnfit.data.hubOf
+import com.xern.xrnfit.data.pickPlace
+import com.xern.xrnfit.data.weatherFrom
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import com.xern.xrnfit.watch.FaceAsk
+import com.xern.xrnfit.watch.FaceFile
+import com.xern.xrnfit.watch.FacePreview
+import com.xern.xrnfit.watch.FaceUpload
+import com.xern.xrnfit.watch.GetUp
+import com.xern.xrnfit.watch.QuietDuring
+import com.xern.xrnfit.watch.askCalendar
+import com.xern.xrnfit.sync.TodayStore
+import androidx.compose.material.icons.outlined.Delete
+import com.xern.xrnfit.watch.ToWatch
+import com.xern.xrnfit.watch.WatchBus
+import com.xern.xrnfit.watch.proto.WatchFace
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import androidx.activity.compose.BackHandler
@@ -19,17 +62,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +90,7 @@ import com.xern.xrnfit.data.Charge
 import com.xern.xrnfit.data.DASH
 import com.xern.xrnfit.data.batteryDaysLeft
 import com.xern.xrnfit.data.clock
+import com.xern.xrnfit.data.count
 import com.xern.xrnfit.data.along
 import com.xern.xrnfit.data.datesFrom
 import com.xern.xrnfit.data.dayPlain
@@ -57,6 +98,8 @@ import com.xern.xrnfit.watch.AlarmEdits
 import com.xern.xrnfit.watch.AppSwitches
 import com.xern.xrnfit.watch.BatteryLog
 import com.xern.xrnfit.watch.CallWatcher
+import com.xern.xrnfit.watch.NoteKind
+import com.xern.xrnfit.watch.NoteKinds
 import com.xern.xrnfit.watch.WatchEvent
 import com.xern.xrnfit.watch.WatchLog
 import com.xern.xrnfit.watch.WatchNotifications
@@ -94,6 +137,8 @@ internal fun alertChoices(steps: List<Int>, current: Int?): List<Int> =
 
 internal fun alertLabel(bpm: Int): String = if (bpm <= 0) "Off" else "$bpm bpm"
 
+internal fun getUpLabel(minutes: Int): String = if (minutes <= 0) "Off" else "$minutes min"
+
 /** The SpO2 modes the watch offers, as the Watch page's menu lists them. */
 internal fun spo2Choices(s: Spo2Config): List<Int> =
     listOfNotNull(Spo2Config.OFF, Spo2Config.SLEEP, Spo2Config.ALL_DAY.takeIf { s.offersAllDay })
@@ -106,21 +151,24 @@ internal fun spo2Label(mode: Int): String = when (mode) {
 
 private const val WEEK_MS = 7 * 86_400_000L
 
-/** An app whose notifications go to the watch, with today's count and whether it's on. */
-data class NoteApp(val pkg: String, val label: String, val today: Int?, val on: Boolean)
+/** An app whose notifications go to the watch, with today's count, whether it's on, and the kinds seen from it, by name. */
+data class NoteApp(val pkg: String, val label: String, val today: Int?, val on: Boolean, val kinds: List<NoteKind> = emptyList())
 
 /**
  * The Watch page's apps: the ones [seen] notifying lately (oldest first, as WatchPrefs keeps them)
  * newest first, then every one switched the other way from a new app ([AppSwitches.apart]) that they
  * no longer hold, by name. A muted app never notifies the watch again, so it soon drops out of
  * [seen]; listed apart, it can always be switched back on (and, with only picked apps going, a
- * picked one off).
+ * picked one off). So is an app with one of its [kinds] switched off.
  */
-fun noteApps(seen: List<String>, switches: AppSwitches, counts: Map<String, Int>, label: (String) -> String): List<NoteApp> {
-    val listed = seen.reversed().map { pkg -> NoteApp(pkg, label(pkg), counts[pkg], switches.on(pkg)) }
-    val apart = (switches.apart - seen.toSet()).map { pkg -> NoteApp(pkg, label(pkg), counts[pkg], switches.on(pkg)) }.sortedBy { it.label.lowercase() }
-    return listed + apart
+fun noteApps(seen: List<String>, switches: AppSwitches, counts: Map<String, Int>, kinds: NoteKinds = NoteKinds(), label: (String) -> String): List<NoteApp> {
+    fun app(pkg: String) = NoteApp(pkg, label(pkg), counts[pkg], switches.on(pkg), kinds.of(pkg).sortedBy { it.label.lowercase() })
+    val apart = (switches.apart + kinds.apart - seen.toSet()).map(::app).sortedBy { it.label.lowercase() }
+    return seen.reversed().map(::app) + apart
 }
+
+/** The watch's own count of the day's steps when it is [today]'s; one from an earlier day isn't shown. */
+internal fun stepsToday(s: com.xern.xrnfit.watch.WatchSteps?, today: Long): Int? = s?.takeIf { it.epochDay == today }?.steps
 
 /** What the watch page shows, so a preview can draw it from made-up data. */
 data class WatchView(
@@ -136,6 +184,12 @@ data class WatchView(
     val log: List<Charge> = emptyList(),
     /** null until the watch has said: -1 off, 0 smart, else minutes. */
     val heartEvery: Int? = null,
+    /** The watch counts toward the next colour's start (else the goal itself all day). */
+    val nextColourGoal: Boolean = true,
+    /** "Get up": the minutes without a walk before the watch buzzes; 0 = off. */
+    val getUp: Int = GetUp.DEFAULT_MIN,
+    /** The calendars whose events hold "Get up" back. */
+    val quiet: QuietDuring = QuietDuring(),
     /** Advanced sleep monitoring, as the watch has it; null until the watch has said. */
     val advancedSleep: Boolean? = null,
     /** The heart-rate alerts, as the watch has them: 0 off, else beats a minute; null until the watch has said. */
@@ -149,6 +203,18 @@ data class WatchView(
     val alarms: List<WatchAlarm>? = null,
     /** How many alarms the watch holds. */
     val maxAlarms: Int = 10,
+    /** The place the watch's weather is for; null before one is picked. */
+    val weatherPlace: String? = null,
+    /** The faces on the watch while it's connected; null otherwise. */
+    val faces: List<WatchFace>? = null,
+    /** A face going on the watch, or the last that failed to. */
+    val faceUpload: FaceUpload? = null,
+    /** What xrnfit's own faces show now: today's steps and the watch's battery. */
+    val faceNow: FaceNow? = null,
+    /** The pictures kept of the watch's faces, by id ([FacePictures]), and of the faces that come with xrnfit. */
+    val facePictures: Map<String, ImageBitmap> = emptyMap(),
+    /** The faces that come with xrnfit, for the gallery ([FaceGalleryPage]). */
+    val shipped: List<ShippedFace> = emptyList(),
     val notesAllowed: Boolean = true,
     val notes: Boolean = true,
     /** "Only apps I pick": a new app stays off the watch until switched on. */
@@ -159,6 +225,12 @@ data class WatchView(
     val events: List<WatchEvent> = emptyList(),
     val firmware: String? = null,
     val address: String? = null,
+    /** The watch's own menu ([com.xern.xrnfit.watch.MenuItem]); null until the watch has listed it. */
+    val menu: List<com.xern.xrnfit.watch.MenuItem>? = null,
+    /** The watch's own count of today's steps, as its files last said it; null when not read today. */
+    val watchSteps: Int? = null,
+    /** The watch buzzes to be found. */
+    val finding: Boolean = false,
     val now: Long = System.currentTimeMillis(),
 )
 
@@ -166,6 +238,11 @@ data class WatchView(
 class WatchActions(
     val sync: () -> Unit = {},
     val heartEvery: (Int) -> Unit = {},
+    val nextColourGoal: (Boolean) -> Unit = {},
+    val getUp: (Int) -> Unit = {},
+    val quiet: (String, Boolean) -> Unit = { _, _ -> },
+    /** Reads the calendars' names from the hub; false when it didn't give them. */
+    val readCalendars: suspend () -> Boolean = { true },
     val advancedSleep: (Boolean) -> Unit = {},
     val alertHigh: (Int) -> Unit = {},
     val alertLow: (Int) -> Unit = {},
@@ -174,12 +251,35 @@ class WatchActions(
     /** The alarm at an index changed, or a new one added (index null). */
     val alarm: (Int?, WatchAlarm) -> Unit = { _, _ -> },
     val removeAlarm: (Int) -> Unit = {},
+    /** Places named like the words (null: the server can't reach them). */
+    val findPlaces: suspend (String) -> List<WeatherPlace>? = { emptyList() },
+    /** Makes the place the weather's (null: none); false when the hub didn't keep it. */
+    val weatherPlace: suspend (WeatherPlace?) -> Boolean = { true },
+    /** Show a face on the watch, or delete one. */
+    val face: (String) -> Unit = {},
+    val deleteFace: (String) -> Unit = {},
+    /** Put a face file on the watch (already checked with [FaceFile]). */
+    val addFace: (ByteArray) -> Unit = {},
+    /** Put one of the faces that come with xrnfit on the watch, as asked. */
+    val putFace: (ShippedFace, FaceAsk) -> Unit = { _, _ -> },
+    /** The watch was full: take this face off, then put the last one on. */
+    val makeRoom: (String) -> Unit = {},
+    /** The last face's outcome was seen. */
+    val faceSeen: () -> Unit = {},
+    /** A face's picture was kept or dropped: read them again. */
+    val picturesChanged: () -> Unit = {},
     val allowNotes: () -> Unit = {},
     val notes: (Boolean) -> Unit = {},
     val pickedOnly: (Boolean) -> Unit = {},
     val app: (String, Boolean) -> Unit = { _, _ -> },
+    /** One kind of an app's notifications, by the app and the kind's id. */
+    val kind: (String, String, Boolean) -> Unit = { _, _, _ -> },
     val allowCalls: () -> Unit = {},
     val calls: (Boolean) -> Unit = {},
+    /** Set the watch's own menu to this list, in this order. */
+    val menu: (List<com.xern.xrnfit.watch.MenuItem>) -> Unit = {},
+    /** The watch buzzes until told to stop. */
+    val find: (Boolean) -> Unit = {},
     val forget: () -> Unit = {},
 )
 
@@ -187,6 +287,8 @@ class WatchActions(
 fun WatchPage(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
     val prefs = remember { WatchPrefs(context) }
     val watch by WatchState.flow.collectAsState()
     val logged by WatchLog.changes.collectAsState()
@@ -203,7 +305,17 @@ fun WatchPage(onBack: () -> Unit) {
     val battery by produceState(emptyList(), watch.battery) { value = withContext(Dispatchers.IO) { BatteryLog(context).all() } }
     val events by produceState(emptyList(), logged, changes) { value = withContext(Dispatchers.IO) { WatchLog(context).all().sortedByDescending { it.at } } }
     val notesAllowed = remember(changes) { WatchNotifications.allowed(context) }
-    val view = remember(watch, changes, logged, battery, events) {
+    var picturesChanged by remember { mutableIntStateOf(0) }
+    val shipped by produceState(emptyList<ShippedFace>()) {
+        value = withContext(Dispatchers.IO) { runCatching { loadShippedFaces(context) }.getOrDefault(emptyList()) }
+    }
+    val facePictures by produceState(emptyMap(), watch.faces, picturesChanged, shipped) {
+        val ids = watch.faces.orEmpty().map { it.id }
+        // A face that came with xrnfit has its file's picture, as the gallery shows it; any other the one kept for it.
+        val bundled = shipped.mapNotNull { f -> f.picture?.let { f.id to it } }.toMap()
+        value = facePicturesFor(ids, bundled, withContext(Dispatchers.IO) { FacePictures(context).load(ids) })
+    }
+    val view = remember(watch, changes, logged, battery, events, facePictures, shipped) {
         val counts = prefs.sentToday()
         val switches = prefs.switches
         WatchView(
@@ -218,6 +330,10 @@ fun WatchPage(onBack: () -> Unit) {
             lastSync = prefs.lastSync,
             log = battery.map { Charge(it.at, it.level, it.charging) },
             heartEvery = watch.heartRateEvery ?: prefs.heartRateEvery,
+            nextColourGoal = prefs.nextColourGoal,
+            getUp = prefs.getUp,
+            quiet = prefs.quietDuring,
+            weatherPlace = WeatherStore(context).load()?.place?.name,
             advancedSleep = watch.advancedSleep ?: prefs.advancedSleep,
             alertHigh = watch.alertHigh ?: prefs.alertHigh,
             alertLow = watch.alertLow ?: prefs.alertLow,
@@ -225,24 +341,86 @@ fun WatchPage(onBack: () -> Unit) {
             stressAllDay = watch.stressAllDay?.let { if (watch.status == WatchNow.Status.CONNECTED) it else prefs.stressAllDay ?: it },
             alarms = (prefs.alarmEdits?.alarms ?: watch.alarms),
             maxAlarms = watch.maxAlarms ?: 10,
+            faces = watch.faces?.takeIf { watch.status == WatchNow.Status.CONNECTED },
+            faceUpload = watch.faceUpload,
+            facePictures = facePictures,
+            shipped = shipped,
+            faceNow = TodayStore(context).load().let { t ->
+                FaceNow(java.time.LocalDateTime.now(), t.stepsOn(java.time.LocalDate.now()) ?: 0.0, t.goal.takeIf { it > 0 } ?: 10_000, watch.battery)
+            },
             notesAllowed = notesAllowed,
             notes = prefs.notifications,
             pickedOnly = switches.pickedOnly,
-            apps = noteApps(prefs.seenApps, switches, counts) { appLabel(context, it) },
+            apps = noteApps(prefs.seenApps, switches, counts, prefs.kinds) { appLabel(context, it) },
             callsAllowed = CallWatcher.allowed(context),
             calls = prefs.calls,
             events = events,
             firmware = watch.firmware,
             address = prefs.address,
+            // Changes reach only a connected watch, as with the faces.
+            menu = watch.menu?.takeIf { watch.status == WatchNow.Status.CONNECTED },
+            watchSteps = stepsToday(watch.watchSteps, java.time.LocalDate.now().toEpochDay()),
+            finding = watch.finding,
         )
     }
     WatchContent(
         view,
         WatchActions(
             sync = { WatchService.sync(context) },
+            find = { WatchBus.post(ToWatch.Find(it)) },
             heartEvery = {
                 prefs.heartRateEvery = it
                 changed()
+            },
+            nextColourGoal = {
+                prefs.nextColourGoal = it
+                changed()
+            },
+            getUp = {
+                prefs.getUp = it
+                changed()
+            },
+            quiet = { name, on ->
+                prefs.setQuiet(name, on)
+                changed()
+            },
+            readCalendars = {
+                try {
+                    (askCalendar(context) != null).also { changes++ }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+            },
+            findPlaces = { words ->
+                val hub = withContext(Dispatchers.IO) { hubOf(context) }
+                try {
+                    hub?.let { placesFrom(it, words) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            },
+            weatherPlace = { place ->
+                // In the app's scope, not the page's: a place the hub kept reaches the phone's copy and the
+                // watch even when the page is left before the weather for it comes.
+                (model?.viewModelScope ?: scope).async {
+                    val hub = withContext(Dispatchers.IO) { hubOf(context) } ?: return@async false
+                    val store = WeatherStore(context)
+                    choosePlace(
+                        place,
+                        keep = { p -> withContext(Dispatchers.IO) { pickPlace(hub, p) } },
+                        fetch = { withContext(Dispatchers.IO) { weatherFrom(hub) } },
+                        load = store::load,
+                        save = { weather ->
+                            store.save(weather)
+                            changed()
+                            WatchBus.post(ToWatch.Weather)
+                        },
+                    )
+                }.await()
             },
             advancedSleep = {
                 prefs.advancedSleep = it
@@ -272,6 +450,27 @@ fun WatchPage(onBack: () -> Unit) {
                 prefs.setAlarmEdits(AlarmEdits.from(watch.alarms.orEmpty(), prefs.alarmEdits).remove(i))
                 changed()
             },
+            face = { WatchBus.post(ToWatch.Face(it)) },
+            deleteFace = { WatchBus.post(ToWatch.Face(it, delete = true)) },
+            addFace = { WatchBus.post(ToWatch.AddFace(it)) },
+            putFace = { face, ask ->
+                scope.launch {
+                    val bytes = withContext(Dispatchers.IO) { shippedBytes(context, face.file) } ?: return@launch
+                    // Its file's picture, over any kept from an older build.
+                    withContext(Dispatchers.IO) { FacePreview.read(bytes)?.let { FacePictures(context).save(face.id, it) } }
+                    picturesChanged++
+                    WatchBus.post(ToWatch.AddFace(bytes, ask))
+                }
+            },
+            makeRoom = { id ->
+                WatchBus.post(ToWatch.MakeRoom(id))
+                scope.launch {
+                    withContext(Dispatchers.IO) { FacePictures(context).delete(id) }
+                    picturesChanged++
+                }
+            },
+            faceSeen = { WatchState.update { it.copy(faceUpload = it.faceUpload?.takeIf { u -> u.going }) } },
+            picturesChanged = { picturesChanged++ },
             allowNotes = { runCatching { context.startActivity(WatchNotifications.settings(context)) }.also { changes++ } },
             notes = {
                 prefs.notifications = it
@@ -285,11 +484,16 @@ fun WatchPage(onBack: () -> Unit) {
                 prefs.setApp(pkg, on)
                 changes++
             },
+            kind = { pkg, id, on ->
+                prefs.setKind(pkg, id, on)
+                changes++
+            },
             allowCalls = { askCalls.launch(CallWatcher.PERMISSIONS) },
             calls = {
                 prefs.calls = it
                 changes++
             },
+            menu = { WatchBus.post(ToWatch.Menu(it)) },
             forget = {
                 WatchService.stop(context)
                 prefs.forget()
@@ -300,157 +504,247 @@ fun WatchPage(onBack: () -> Unit) {
     ) { SetUp(prefs, onSaved = { changed(); WatchService.start(context) }) }
 }
 
+/** What the watch's own step ring counts toward: the goal, or the next colour's start. */
+private val GOAL_ON_WATCH = listOf("goal" to "Your goal", "next" to "Next colour")
+
+/**
+ * The watch's page, Mi Fitness's device page: the watch with its state and figures, its faces, then
+ * short rows that open pages of their own (health monitoring, notifications, alarms, the watch's own
+ * menu, the device) or pick a value in a sheet (steps goal, get up, weather), and Forget watch at its foot.
+ */
 @Composable
 fun WatchContent(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> Unit = {}, setUp: @Composable () -> Unit = {}) {
-    var settingUp by rememberSaveable { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
-    var earlier by rememberSaveable { mutableStateOf(false) }
+    var sub by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(v.menu) { if (sub == MENU && v.menu.isNullOrEmpty()) sub = null }
+    when (sub) {
+        HEALTH -> return MonitoringPage(v, a) { sub = null }
+        NOTES -> return NotificationsPage(v, a) { sub = null }
+        QUIET -> return QuietDuringPage(v, a) { sub = null }
+        ALARMS -> return AlarmsPage(v, a) { sub = null }
+        MENU -> if (!v.menu.isNullOrEmpty()) return WatchMenuPage(v, a) { sub = null }
+        DEVICE -> return DevicePage(v, setUp, openLog = { sub = LOG }) { sub = null }
+        LOG -> return LogPage(v) { sub = DEVICE }
+        FACES -> return FaceGalleryPage(v, a) { sub = null }
+    }
     Page(false, {}) {
         item {
             DetailBar("Watch", onBack) {
-                if (v.ready) {
-                    OverflowMenu(
-                        listOf(
-                            Triple("Set up again", colors.text) { settingUp = !settingUp },
-                            Triple("Forget watch", colors.bad) { forgetting = true },
-                        ),
-                    )
-                }
+                // Nothing can go to the watch beside a face on its way.
+                if (v.finding) SmallAction("Stop", colors.bad) { a.find(false) }
+                else if (v.ready && v.ok && v.faceUpload?.going != true) OverflowMenu(listOf(Triple("Find watch", colors.text) { a.find(true) }))
             }
         }
         item { WatchHead(v, a.sync) }
-        if (!v.ready || settingUp) {
+        if (!v.ready) {
             item { SectionTitle("Set up") }
             item { setUp() }
         }
         if (v.ready) {
-            if (v.log.count { v.now - it.at < WEEK_MS } >= 2) {
-                item { SectionTitle("Battery") }
-                item { BatteryCard(v.log, v.now) }
+            v.faces?.takeIf { it.isNotEmpty() }?.let { faces ->
+                item { FacesTitle(v.shipped.size) { sub = FACES } }
+                item { FacesCard(faces, v.faceUpload, v.faceNow, v.facePictures, v.shipped, a) }
             }
-            item { SectionTitle("Heart rate") }
-            item {
-                FitCard(padding = 8.dp) {
-                    Segments(HEART_EVERY, v.heartEvery?.toString() ?: "", { a.heartEvery(it.toInt()) })
-                }
-            }
-            if (v.advancedSleep != null || v.alertHigh != null || v.alertLow != null) {
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    RowsCard {
-                        listOfNotNull<@Composable () -> Unit>(
-                            v.advancedSleep?.let { on -> { SettingRow("Advanced sleep") { Toggle(on, a.advancedSleep) } } },
-                            v.alertHigh?.let { bpm -> { PickRow("High alert", bpm, alertChoices(HIGH_ALERTS, bpm), a.alertHigh) } },
-                            v.alertLow?.let { bpm -> { PickRow("Low alert", bpm, alertChoices(LOW_ALERTS, bpm), a.alertLow) } },
-                        ).forEachIndexed { i, row ->
-                            if (i > 0) RowDivider()
-                            row()
-                        }
-                    }
-                }
-            }
-            if (v.spo2 != null || v.stressAllDay != null) {
-                item { SectionTitle("Monitoring") }
-                item {
-                    RowsCard {
-                        listOfNotNull<@Composable () -> Unit>(
-                            v.spo2?.let { s ->
-                                {
-                                    // A watch with the plain switch has only off and all day.
-                                    if (s.modeChoice) PickRow("Blood oxygen", s.mode, spo2Choices(s), a.spo2, ::spo2Label)
-                                    else if (s.offersAllDay) SettingRow("Blood oxygen") { Toggle(s.mode == Spo2Config.ALL_DAY) { on -> a.spo2(if (on) Spo2Config.ALL_DAY else Spo2Config.OFF) } }
-                                }
-                            },
-                            v.stressAllDay?.let { on -> { SettingRow("Stress") { Toggle(on, a.stressAllDay) } } },
-                        ).forEachIndexed { i, row ->
-                            if (i > 0) RowDivider()
-                            row()
-                        }
-                    }
-                }
-            }
-            v.alarms?.let { alarms ->
-                item { SectionTitle("Alarms") }
-                item { AlarmsCard(alarms, v.maxAlarms, a) }
-            }
-            item { SectionTitle("Notifications") }
             item {
                 RowsCard {
-                    SettingRow("Show on watch") {
-                        if (v.notesAllowed) Toggle(v.notes, a.notes) else SmallAction("Allow", onClick = a.allowNotes)
-                    }
-                    if (v.notesAllowed && v.notes) {
-                        RowDivider()
-                        SettingRow("Only apps I pick") { Toggle(v.pickedOnly, a.pickedOnly) }
-                        v.apps.forEach { app ->
-                            RowDivider(start = 60.dp)
-                            SettingRow(app.label, app.today?.let { "$it today" }, leading = { AppDot(app.label) }) {
-                                Toggle(app.on) { a.app(app.pkg, it) }
-                            }
-                        }
-                    }
-                }
-            }
-            item { SectionTitle("Calls") }
-            item {
-                RowsCard {
-                    SettingRow("Call alerts") {
-                        if (v.callsAllowed) Toggle(v.calls, a.calls) else SmallAction("Allow", onClick = a.allowCalls)
-                    }
-                }
-            }
-            if (v.events.isNotEmpty()) {
-                val today = dayOf(v.now)
-                val todays = v.events.filter { dayOf(it.at) == today }
-                val older = v.events.filter { dayOf(it.at) != today }
-                item { SectionTitle("Log") }
-                item {
-                    RowsCard {
-                        todays.take(8).forEachIndexed { i, e ->
-                            if (i > 0) RowDivider(start = 40.dp)
-                            EventRow(e, clock(e.at))
-                        }
-                        if (older.isNotEmpty()) {
-                            if (todays.isNotEmpty()) RowDivider()
-                            SettingRow(if (earlier) "Hide earlier" else "Earlier", labelColor = colors.accent, onClick = { earlier = !earlier })
-                            if (earlier) {
-                                older.take(60).forEach { e ->
-                                    RowDivider(start = 40.dp)
-                                    EventRow(e, "${dayPlain(dayOf(e.at).toString())} ${clock(e.at)}")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            item { SectionTitle("Device") }
-            item {
-                RowsCard {
-                    SettingRow("Firmware") { Text(v.firmware ?: DASH, style = Type.number, color = colors.muted) }
+                    NextRow("Health monitoring", null) { sub = HEALTH }
                     RowDivider()
-                    SettingRow("Bluetooth") { Text(v.address?.takeLast(5)?.let { "…$it" } ?: DASH, style = Type.number, color = colors.muted) }
+                    NextRow("Notifications", notesSummary(v)) { sub = NOTES }
+                    v.alarms?.let { alarms ->
+                        RowDivider()
+                        NextRow("Alarms", alarmsSummary(alarms)) { sub = ALARMS }
+                    }
+                    if (!v.menu.isNullOrEmpty()) {
+                        RowDivider()
+                        NextRow("Watch menu", null) { sub = MENU }
+                    }
+                }
+            }
+            item {
+                RowsCard {
+                    GoalRow(v.nextColourGoal, a.nextColourGoal)
+                    RowDivider()
+                    PickRow("Get up", v.getUp, GetUp.CHOICES, a.getUp, ::getUpLabel)
+                    if (v.getUp > 0) {
+                        RowDivider()
+                        NextRow("Quiet during", quietSummary(v.quiet)) { sub = QUIET }
+                    }
+                    RowDivider()
+                    PlaceRow(v.weatherPlace, a.findPlaces, a.weatherPlace)
+                }
+            }
+            item { RowsCard { NextRow("Device", v.firmware) { sub = DEVICE } } }
+            item {
+                FitCard(padding = 0.dp, onClick = { forgetting = true }) {
+                    Text(
+                        "Forget watch",
+                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        style = Type.body,
+                        color = colors.bad,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }
     }
+    if (v.ready) FaceOutcomeDialogs(v, a)
     if (forgetting) {
-        AlertDialog(
-            onDismissRequest = { forgetting = false },
-            title = { Text("Forget watch?", style = Type.heading, color = colors.text) },
-            confirmButton = {
-                TextButton({
-                    forgetting = false
-                    settingUp = false
-                    a.forget()
-                }) { Text("Forget", style = Type.cardTitle, color = colors.bad) }
+        ConfirmSheet(
+            "Forget watch?", "Forget",
+            onAction = {
+                forgetting = false
+                a.forget()
             },
-            dismissButton = { TextButton({ forgetting = false }) { Text("Cancel", style = Type.cardTitle, color = colors.text) } },
-            containerColor = colors.card,
+            onDismiss = { forgetting = false },
+            danger = true,
         )
     }
 }
 
-/** The watch at the top of its page: picture, name, state, battery, last sync, and Sync. */
+/** What the Alarms row says: how many are on, or Off when none is. */
+internal fun alarmsSummary(alarms: List<WatchAlarm>): String? = when {
+    alarms.isEmpty() -> null
+    alarms.none { it.on } -> "Off"
+    else -> "${alarms.count { it.on }} on"
+}
+
+/** The watch's step ring's goal, picked in a sheet: the goal itself, or the next colour's start. */
+@Composable
+private fun GoalRow(next: Boolean, set: (Boolean) -> Unit) {
+    var value by remember(next) { mutableStateOf(if (next) "next" else "goal") }
+    var open by remember { mutableStateOf(false) }
+    SettingRow("Steps goal", onClick = { open = true }) { ChoiceValue(GOAL_ON_WATCH.first { it.first == value }.second, on = true) }
+    if (open) {
+        PickSheet("Steps goal", GOAL_ON_WATCH.map { it.first }, value, { id -> GOAL_ON_WATCH.first { it.first == id }.second }, onPick = {
+            value = it
+            set(it == "next")
+        }, onDismiss = { open = false })
+    }
+}
+
+/** Heart rate, its alerts, advanced sleep, blood oxygen and stress: a page of their own off the Watch page. */
+@Composable
+internal fun MonitoringPage(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    Page(false, {}) {
+        item { DetailBar("Health monitoring", onBack) }
+        item { SectionTitle("Heart rate") }
+        item {
+            FitCard(padding = 8.dp) {
+                Segments(HEART_EVERY, v.heartEvery?.toString() ?: "", { a.heartEvery(it.toInt()) })
+            }
+        }
+        rowsCard(
+            v.alertHigh?.let { bpm -> { PickRow("High alert", bpm, alertChoices(HIGH_ALERTS, bpm), a.alertHigh) } },
+            v.alertLow?.let { bpm -> { PickRow("Low alert", bpm, alertChoices(LOW_ALERTS, bpm), a.alertLow) } },
+        )
+        rowsCard(
+            v.advancedSleep?.let { on -> { SettingRow("Advanced sleep") { Toggle(on, a.advancedSleep) } } },
+            v.spo2?.let { s ->
+                {
+                    // A watch with the plain switch has only off and all day.
+                    if (s.modeChoice) PickRow("Blood oxygen", s.mode, spo2Choices(s), a.spo2, ::spo2Label)
+                    else if (s.offersAllDay) SettingRow("Blood oxygen") { Toggle(s.mode == Spo2Config.ALL_DAY) { on -> a.spo2(if (on) Spo2Config.ALL_DAY else Spo2Config.OFF) } }
+                }
+            },
+            v.stressAllDay?.let { on -> { SettingRow("Stress") { Toggle(on, a.stressAllDay) } } },
+        )
+    }
+}
+
+/** A card of the [rows] the watch has said, divided; none when it has said none. */
+private fun androidx.compose.foundation.lazy.LazyListScope.rowsCard(vararg rows: (@Composable () -> Unit)?) {
+    val shown = rows.filterNotNull()
+    if (shown.isEmpty()) return
+    item {
+        RowsCard {
+            shown.forEachIndexed { i, row ->
+                if (i > 0) RowDivider()
+                row()
+            }
+        }
+    }
+}
+
+/** What the Quiet during row says: the one calendar, how many, or None; nothing before the hub has named any. */
+internal fun quietSummary(q: QuietDuring): String? {
+    val quiet = q.listed.filter(q::holds)
+    return when {
+        quiet.size == 1 -> quiet[0]
+        quiet.isNotEmpty() -> "${quiet.size} calendars"
+        q.chosen == null && q.known == null -> null
+        else -> "None"
+    }
+}
+
+/** The calendars whose events hold "Get up" back, each with a switch; the last known ones until the hub answers. */
+@Composable
+internal fun QuietDuringPage(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { failed = !a.readCalendars() }
+    val names = v.quiet.listed
+    Page(false, {}) {
+        item { DetailBar("Quiet during", onBack) }
+        if (names.isNotEmpty()) {
+            item {
+                RowsCard {
+                    names.forEachIndexed { i, name ->
+                        if (i > 0) RowDivider()
+                        SettingRow(name) { Toggle(v.quiet.holds(name)) { a.quiet(name, it) } }
+                    }
+                }
+            }
+        } else if (failed) {
+            item { PlaceNote("Can't reach the server", colors.bad) }
+        } else if (v.quiet.known != null) {
+            item { PlaceNote("No calendars", colors.muted) }
+        }
+    }
+}
+
+/** The watch's alarms, a page of their own off the Watch page. */
+@Composable
+internal fun AlarmsPage(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    Page(false, {}) {
+        item { DetailBar("Alarms", onBack) }
+        v.alarms?.let { alarms -> item { AlarmsCard(alarms, v.maxAlarms, a) } }
+    }
+}
+
+/** The watch itself: its battery's week, firmware and Bluetooth, the log, and setting it up again. */
+@Composable
+internal fun DevicePage(v: WatchView, setUp: @Composable () -> Unit = {}, openLog: () -> Unit = {}, onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    var settingUp by rememberSaveable { mutableStateOf(false) }
+    Page(false, {}) {
+        item { DetailBar("Device", onBack) }
+        if (v.log.count { v.now - it.at < WEEK_MS } >= 2) {
+            item { SectionTitle("Battery") }
+            item { BatteryCard(v.log, v.now) }
+        }
+        item {
+            RowsCard {
+                SettingRow("Firmware") { Text(v.firmware ?: DASH, style = Type.number, color = colors.muted) }
+                RowDivider()
+                SettingRow("Bluetooth") { Text(v.address?.takeLast(5)?.let { "…$it" } ?: DASH, style = Type.number, color = colors.muted) }
+            }
+        }
+        item {
+            RowsCard {
+                if (v.events.isNotEmpty()) {
+                    NextRow("Log", v.events.count { dayOf(it.at) == dayOf(v.now) }.let { if (it > 0) "$it today" else null }, openLog)
+                    RowDivider()
+                }
+                SettingRow("Set up again", labelColor = colors.accent, onClick = { settingUp = !settingUp })
+            }
+        }
+        if (settingUp) item { setUp() }
+    }
+}
+
+/** The watch at the top of its page: picture, name, state, battery, days left, last sync, its own steps today, and Sync. */
 @Composable
 private fun WatchHead(v: WatchView, sync: () -> Unit) {
     val days = batteryDaysLeft(v.log.filter { v.now - it.at < WEEK_MS }.sortedBy { it.at })
@@ -470,6 +764,8 @@ private fun WatchHead(v: WatchView, sync: () -> Unit) {
                 Figure(Modifier.weight(1f), v.battery?.let { "$it%" } ?: DASH, "battery") { v.battery?.let { BatteryGlyph(it, v.charging) } }
                 Figure(Modifier.weight(1f), days?.let { "~${it.roundToLong()}" } ?: DASH, "days left")
                 Figure(Modifier.weight(1f), if (v.lastSync > 0) clock(v.lastSync) else DASH, "synced")
+                // A 0 is no figure: the watch said nothing of its day yet, or it just began.
+                v.watchSteps?.takeIf { it > 0 }?.let { Figure(Modifier.weight(1f), count(it.toDouble()), "steps") }
             }
             Spacer(Modifier.height(12.dp))
             SmallAction(if (v.syncing) "Syncing" else "Sync now", colors.steps, enabled = !v.syncing, onClick = sync)
@@ -540,39 +836,281 @@ private fun BatteryCard(log: List<Charge>, now: Long) {
 }
 
 @Composable
-private fun Toggle(on: Boolean, set: (Boolean) -> Unit) {
+internal fun Toggle(on: Boolean, set: (Boolean) -> Unit) = Toggle(on, enabled = true, set)
+
+@Composable
+private fun Toggle(on: Boolean, enabled: Boolean, set: (Boolean) -> Unit) {
     var value by remember(on) { mutableStateOf(on) }
     Switch(value, {
         value = it
         set(it)
-    }, colors = SwitchDefaults.colors(checkedTrackColor = colors.accent))
+    }, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = colors.accent))
 }
 
 /** A row whose value is picked from a menu, Mi Fitness's settings rows: the label, the value and a chevron. */
+/** The weather's place: a tap searches the server's places by name, or turns it off. */
+internal sealed interface Picked {
+    data class Refused(val why: String) : Picked
+    data object OnWatch : Picked
+    data object Add : Picked
+}
+
+/** What a picked face file leads to: every outcome but [Picked.Add] is said, so a pick never seems to do nothing. */
+internal fun pickedFace(face: FaceFile?, onWatch: List<WatchFace>): Picked = when {
+    face == null -> Picked.Refused("Not a watch face")
+    onWatch.any { it.id == face.id } -> Picked.OnWatch
+    face.problem != null -> Picked.Refused(face.problem!!)
+    else -> Picked.Add
+}
+
+private const val HEALTH = "health"
+private const val NOTES = "notes"
+private const val QUIET = "quiet"
+private const val ALARMS = "alarms"
+private const val MENU = "menu"
+private const val DEVICE = "device"
+private const val LOG = "log"
+private const val FACES = "faces"
+
+/** What the Notifications row says: off, on, or how many apps it shows when only picked ones go. */
+internal fun notesSummary(v: WatchView): String = when {
+    !v.notesAllowed || !v.notes -> "Off"
+    v.pickedOnly -> "${v.apps.count { it.on }} apps"
+    else -> "On"
+}
+
+/** A row that opens a page of its own: its label, what it holds now, and an arrow. */
+@Composable
+private fun NextRow(label: String, value: String?, open: () -> Unit) {
+    SettingRow(label, onClick = open) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (value != null) Text(value, style = Type.label, color = colors.muted, maxLines = 1)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = colors.muted)
+        }
+    }
+}
+
+/** Notifications and calls on the watch, a page of their own off the Watch page. */
+@Composable
+internal fun NotificationsPage(v: WatchView, a: WatchActions = WatchActions(), onBack: () -> Unit = {}) {
+    var shown by rememberSaveable { mutableStateOf<String?>(null) }
+    v.apps.firstOrNull { it.pkg == shown }?.let { app -> return NoteKindsPage(app, a) { shown = null } }
+    BackHandler(onBack = onBack)
+    Page(false, {}) {
+        item { DetailBar("Notifications", onBack) }
+        item {
+            RowsCard {
+                SettingRow("Show on watch") {
+                    if (v.notesAllowed) Toggle(v.notes, a.notes) else SmallAction("Allow", onClick = a.allowNotes)
+                }
+                if (v.notesAllowed && v.notes) {
+                    RowDivider()
+                    SettingRow("Only apps I pick") { Toggle(v.pickedOnly, a.pickedOnly) }
+                }
+            }
+        }
+        if (v.notesAllowed && v.notes && v.apps.isNotEmpty()) {
+            item { SectionTitle("Apps") }
+            item {
+                RowsCard {
+                    v.apps.forEachIndexed { i, app ->
+                        if (i > 0) RowDivider(start = 60.dp)
+                        SettingRow(app.label, noteAppSub(app), onClick = { shown = app.pkg }.takeIf { app.kinds.isNotEmpty() }, leading = { AppDot(app.label) }) {
+                            Toggle(app.on) { a.app(app.pkg, it) }
+                        }
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Calls") }
+        item {
+            RowsCard {
+                SettingRow("Call alerts") {
+                    if (v.callsAllowed) Toggle(v.calls, a.calls) else SmallAction("Allow", onClick = a.allowCalls)
+                }
+            }
+        }
+    }
+}
+
+/** Under an app's name: what it sent today, and how many of its kinds are switched off. */
+internal fun noteAppSub(app: NoteApp): String? =
+    listOfNotNull(app.today?.let { "$it today" }, app.kinds.count { !it.on }.takeIf { it > 0 }?.let { "$it off" }).joinToString(" · ").ifEmpty { null }
+
+/** The kinds of notification seen from an app, by their own names, each with a switch; an app switched off sends none. */
+@Composable
+internal fun NoteKindsPage(app: NoteApp, a: WatchActions = WatchActions(), onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    Page(false, {}) {
+        item { DetailBar(app.label, onBack) }
+        item {
+            RowsCard {
+                app.kinds.forEachIndexed { i, kind ->
+                    if (i > 0) RowDivider()
+                    SettingRow(kind.label) { Toggle(kind.on, enabled = app.on) { a.kind(app.pkg, kind.id, it) } }
+                }
+            }
+        }
+    }
+}
+
+/** The watch's log, a page of its own: a card a day, newest first. */
+@Composable
+internal fun LogPage(v: WatchView, onBack: () -> Unit = {}) {
+    BackHandler(onBack = onBack)
+    val today = dayOf(v.now)
+    val days = remember(v.events) { v.events.sortedByDescending { it.at }.groupBy { dayOf(it.at) } }
+    Page(false, {}) {
+        item { DetailBar("Log", onBack) }
+        days.forEach { (day, events) ->
+            item(key = "title $day") { SectionTitle(if (day == today) "Today" else dayPlain(day.toString())) }
+            item(key = "day $day") {
+                RowsCard {
+                    events.forEachIndexed { i, e ->
+                        if (i > 0) RowDivider(start = 40.dp)
+                        EventRow(e, clock(e.at))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A row whose value is picked in a sheet: the label, the value and the up-and-down mark HyperOS gives such rows. */
+@Composable
+private fun ChoiceValue(value: String, on: Boolean, busy: Boolean = false) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(14.dp), color = colors.muted, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(value, style = Type.label, color = if (on) colors.text else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(2.dp))
+        Icon(Icons.Filled.UnfoldMore, null, Modifier.size(18.dp), tint = colors.muted)
+    }
+}
+
+/**
+ * The weather's place: a tap opens the search ([PlaceSheet]). A place picked shows at once, with a
+ * spinner until the hub has kept it and the weather there has come; the row says so when the hub
+ * couldn't be reached, and goes back to what it was.
+ */
+@Composable
+private fun PlaceRow(current: String?, find: suspend (String) -> List<WeatherPlace>?, pick: suspend (WeatherPlace?) -> Boolean) {
+    var open by remember { mutableStateOf(false) }
+    // What was picked while the hub has it (Off as a null place); null when nothing is on its way.
+    var saving by remember { mutableStateOf<Saving?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val shown = saving?.let { it.place?.name } ?: current.takeIf { saving == null }
+    SettingRow("Weather", sub = if (failed) "Can't reach the server" else null, subColor = colors.bad, onClick = { open = true }) {
+        ChoiceValue(shown ?: "Off", on = shown != null, busy = saving != null)
+    }
+    if (open) {
+        PlaceSheet(shown, find, pick = { place ->
+            open = false
+            failed = false
+            saving = Saving(place)
+            scope.launch {
+                failed = !pick(place)
+                saving = null
+            }
+        }) { open = false }
+    }
+}
+
+/** A place on its way to the hub (null: Off). */
+private class Saving(val place: WeatherPlace?)
+
+/**
+ * The weather's place, searched for by name: the field with the keyboard up, the places found right
+ * under it and above the keyboard, the place picked now checked when nothing is typed, and Off when
+ * there is one.
+ */
+@Composable
+internal fun PlaceSheet(current: String?, find: suspend (String) -> List<WeatherPlace>?, pick: (WeatherPlace?) -> Unit, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val finding by rememberUpdatedState(find)
+    val search = remember { PlaceSearch(scope) { finding(it) } }
+    val found by search.state.collectAsState()
+    var words by remember { mutableStateOf("") }
+    Sheet(close, keyboard = true) {
+        // In the sheet's own window: its field and keyboard are there.
+        val focus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+        PlaceBody(current, words, { words = it; search.type(it) }, found, pick, close, Modifier.focusRequester(focus)) {
+            search.now()
+            keyboard?.hide()
+        }
+    }
+}
+
+/** What [PlaceSheet] shows, apart from its window, so a preview can draw it. */
+@Composable
+internal fun PlaceBody(
+    current: String?,
+    words: String,
+    type: (String) -> Unit,
+    found: PlaceFind,
+    pick: (WeatherPlace?) -> Unit,
+    close: () -> Unit,
+    field: Modifier = Modifier,
+    done: () -> Unit = {},
+) {
+    val buttons = listOfNotNull(cancel(close), current?.let { SheetButton("Off", color = colors.bad) { pick(null) } })
+    SheetBody("Weather", buttons, scroll = false) {
+        SheetField(
+            words, type, "Place", field,
+            leading = Icons.Filled.Search,
+            trailing = {
+                when {
+                    found.looking -> Box(Modifier.size(40.dp), Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = colors.accent, strokeWidth = 2.dp)
+                    }
+                    words.isNotEmpty() -> IconButton({ type("") }) { Icon(Icons.Filled.Close, "Clear", Modifier.size(18.dp), tint = colors.muted) }
+                }
+            },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { done() }),
+        )
+        Column(Modifier.weight(1f, fill = false).padding(top = 12.dp).verticalScroll(rememberScrollState())) {
+            when {
+                found.unreached -> PlaceNote("Can't reach the server", colors.bad)
+                found.places.isNotEmpty() -> SheetRows {
+                    found.places.forEachIndexed { i, place ->
+                        if (i > 0) SheetDivider()
+                        SheetRow(place.name, sub = listOfNotNull(place.area, place.country).joinToString(", ").ifEmpty { null }) { pick(place) }
+                    }
+                }
+                found.none -> PlaceNote("No places", colors.muted)
+                words.isBlank() && current != null -> SheetRows { SheetRow(current, chosen = true, onClick = close) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceNote(text: String, color: Color) {
+    Text(text, Modifier.fillMaxWidth().padding(vertical = 14.dp), style = Type.body, color = color, textAlign = TextAlign.Center)
+}
+
+/** A setting picked from a few choices, in a sheet with the one the watch has checked. */
 @Composable
 private fun PickRow(label: String, current: Int, choices: List<Int>, set: (Int) -> Unit, name: (Int) -> String = ::alertLabel) {
     // Shown as picked at once; the watch's own answer replaces it once the setting is sent.
     var value by remember(current) { mutableIntStateOf(current) }
     var open by remember { mutableStateOf(false) }
-    SettingRow(label, onClick = { open = true }) {
-        Box {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name(value), style = Type.label, color = if (value > 0) colors.text else colors.muted, maxLines = 1)
-                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), tint = colors.muted)
-            }
-            DropdownMenu(open, { open = false }, containerColor = colors.card2) {
-                choices.forEach { bpm ->
-                    DropdownMenuItem(
-                        text = { Text(name(bpm), style = Type.body, color = if (bpm == value) colors.accent else colors.text) },
-                        onClick = {
-                            open = false
-                            value = bpm
-                            set(bpm)
-                        },
-                    )
-                }
-            }
-        }
+    SettingRow(label, onClick = { open = true }) { ChoiceValue(name(value), on = value > 0) }
+    if (open) {
+        PickSheet(label, choices, value, name, onPick = {
+            value = it
+            set(it)
+        }, onDismiss = { open = false })
     }
 }
 
@@ -641,7 +1179,7 @@ private fun AlarmsCard(alarms: List<WatchAlarm>, max: Int, a: WatchActions) {
     RowsCard {
         alarms.forEachIndexed { i, alarm ->
             if (i > 0) RowDivider()
-            AlarmRow(alarm, onClick = { editing = i }) { on -> a.alarm(i, alarm.copy(on = on)) }
+            AlarmRow(alarm, onClick = { editing = i }, delete = { a.removeAlarm(i) }) { on -> a.alarm(i, alarm.copy(on = on)) }
         }
         if (alarms.size < max) {
             if (alarms.isNotEmpty()) RowDivider()
@@ -668,9 +1206,25 @@ private fun AlarmsCard(alarms: List<WatchAlarm>, max: Int, a: WatchActions) {
 }
 
 @Composable
-private fun AlarmRow(alarm: WatchAlarm, onClick: () -> Unit, set: (Boolean) -> Unit) {
+private fun AlarmRow(alarm: WatchAlarm, onClick: () -> Unit, delete: () -> Unit, set: (Boolean) -> Unit) {
+    var asking by remember { mutableStateOf(false) }
     SettingRow(alarmTime(alarm), alarmDays(alarm.days), labelColor = if (alarm.on) colors.text else colors.muted, onClick = onClick) {
-        Toggle(alarm.on, set)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ asking = true }) { Icon(Icons.Outlined.Delete, "Delete", tint = colors.muted) }
+            Toggle(alarm.on, set)
+        }
+    }
+    if (asking) {
+        ConfirmSheet(
+            "Delete ${alarmTime(alarm)}?", "Delete",
+            onAction = {
+                asking = false
+                delete()
+            },
+            onDismiss = { asking = false },
+            danger = true,
+            sub = alarmDays(alarm.days),
+        )
     }
 }
 
@@ -680,29 +1234,34 @@ private fun AlarmDialog(start: WatchAlarm, onSave: (WatchAlarm) -> Unit, onDelet
     val context = LocalContext.current
     val time = androidx.compose.material3.rememberTimePickerState(start.hour, start.minute, android.text.format.DateFormat.is24HourFormat(context))
     var days by remember { mutableIntStateOf(start.days) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        text = { AlarmEditor(time, days) { days = it } },
-        confirmButton = {
-            TextButton({ onSave(start.copy(hour = time.hour, minute = time.minute, days = days, on = true)) }) {
-                Text("Save", style = Type.cardTitle, color = colors.accent)
-            }
-        },
-        dismissButton = {
-            Row {
-                if (onDelete != null) TextButton(onDelete) { Text("Delete", style = Type.cardTitle, color = colors.bad) }
-                TextButton(onClose) { Text("Cancel", style = Type.cardTitle, color = colors.muted) }
-            }
-        },
-        containerColor = colors.card,
-    )
+    Sheet(onClose) {
+        AlarmBody(time, days, { days = it }, onDelete, onClose) { onSave(start.copy(hour = time.hour, minute = time.minute, days = days, on = true)) }
+    }
+}
+
+/** The alarm's sheet: Alarm (or Add alarm) with Delete at its end for one there already, the editor, Cancel and Save. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun AlarmBody(
+    time: androidx.compose.material3.TimePickerState,
+    days: Int,
+    setDays: (Int) -> Unit,
+    onDelete: (() -> Unit)?,
+    onClose: () -> Unit,
+    onSave: () -> Unit,
+) {
+    SheetBody(
+        if (onDelete != null) "Alarm" else "Add alarm",
+        listOf(cancel(onClose), SheetButton("Save", PillTone.MAIN, onClick = onSave)),
+        action = onDelete?.let { delete -> { IconButton(delete) { Icon(Icons.Outlined.Delete, "Delete", tint = colors.bad) } } },
+    ) { AlarmEditor(time, days, setDays) }
 }
 
 /** The alarm being edited: the clock, and a letter a weekday, none picked for once. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AlarmEditor(time: androidx.compose.material3.TimePickerState, days: Int, setDays: (Int) -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         androidx.compose.material3.TimePicker(
             time,
             colors = androidx.compose.material3.TimePickerDefaults.colors(

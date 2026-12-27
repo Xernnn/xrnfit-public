@@ -1,5 +1,6 @@
 package com.xern.xrnfit
 
+import android.companion.CompanionDeviceService
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -72,6 +73,24 @@ class ManifestTest {
         val nodes = manifest.getElementsByTagName("uses-feature")
         val features = (0 until nodes.length).map { (nodes.item(it) as Element).getAttributeNS(android, "name") }
         assertTrue("android.software.companion_device_setup" in features)
+    }
+
+    // The scale's and the watch's comings near reach one service, Android's binding to it guarded
+    // by its permission; a name that no longer matched a class would wake neither, silently.
+    @Test fun the_presence_service_is_declared_guarded_and_real() {
+        val nodes = manifest.getElementsByTagName("service")
+        val presence = (0 until nodes.length).map { nodes.item(it) as Element }.filter { s ->
+            val actions = s.getElementsByTagName("action")
+            (0 until actions.length).any { (actions.item(it) as Element).getAttributeNS(android, "name") == "android.companion.CompanionDeviceService" }
+        }
+        assertEquals(1, presence.size)
+        assertEquals("android.permission.BIND_COMPANION_DEVICE_SERVICE", presence.single().getAttributeNS(android, "permission"))
+        val name = presence.single().getAttributeNS(android, "name")
+        val type = Class.forName("com.xern.xrnfit" + name, false, javaClass.classLoader)
+        assertTrue(CompanionDeviceService::class.java.isAssignableFrom(type))
+        val asked = permissions()
+        assertTrue("android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" in asked)
+        assertTrue("android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" in asked)
     }
 
     @Test fun no_other_app_can_answer_for_a_held_weighing() {

@@ -17,9 +17,18 @@ class SendWindow(private val window: Int = V2.WINDOW, private val maxTimeouts: I
 
     val hasInFlight: Boolean get() = inFlight.isNotEmpty()
 
+    /** How many payloads were ever queued: the last one's place, counting from 1. */
+    var queued = 0L
+        private set
+
+    /** How many of them the watch has acked. Frames go and are acked in order, so the one at place n is acked once this is n. */
+    var delivered = 0L
+        private set
+
     /** Queues a DATA payload; returns the frames to write now. */
     fun send(payload: ByteArray): List<ByteArray> {
         waiting.addLast(payload)
+        queued++
         return fill()
     }
 
@@ -48,6 +57,7 @@ class SendWindow(private val window: Int = V2.WINDOW, private val maxTimeouts: I
         if (inFlight.none { it.first == seq }) return false
         while (inFlight.isNotEmpty()) {
             val (s, _) = inFlight.removeFirst()
+            delivered++
             if (s == seq) break
         }
         return true

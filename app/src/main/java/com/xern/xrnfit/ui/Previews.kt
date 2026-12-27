@@ -1,14 +1,22 @@
 package com.xern.xrnfit.ui
 
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import com.xern.xrnfit.widget.widgetCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.ui.tooling.preview.Preview
 import com.xern.xrnfit.data.Beat
 import com.xern.xrnfit.data.HealthDay
@@ -22,6 +30,8 @@ import com.xern.xrnfit.data.periodOf
 import com.xern.xrnfit.data.twelveMonthsOf
 import com.xern.xrnfit.data.windowOf
 import com.xern.xrnfit.data.weekOf
+import com.xern.xrnfit.watch.GetUp
+import com.xern.xrnfit.watch.QuietDuring
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.PI
@@ -214,40 +224,78 @@ fun HealthEmptyPreview() = Frame {
     )
 }
 
-/** The weigh-in sheet over the Health page, at one of its steps. */
+/**
+ * A sheet over a page as [Sheet] draws it: the page dimmed, the sheet at its foot, inset from the
+ * edges, and above the keyboard when [keyboard] is up.
+ */
 @Composable
-private fun SheetOver(state: com.xern.xrnfit.scale.ScaleNow, dark: Boolean = true) = Frame(dark) {
-    HealthContent(sampleHealth, weighIn = {})
-    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f)))
+private fun SheetOver(
+    dark: Boolean = true,
+    keyboard: androidx.compose.ui.unit.Dp = 0.dp,
+    page: @Composable () -> Unit = {},
+    body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) = Frame(dark) {
+    page()
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = SHEET_SCRIM)))
     androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(colors.card)) {
-            WeighInBody(state, samplePerson, 78.65)
-        }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(SHEET_GAP), androidx.compose.ui.Alignment.BottomCenter) { SheetFrame(content = body) }
+        if (keyboard > 0.dp) Keyboard(Modifier.fillMaxWidth().height(keyboard))
     }
 }
+
+/** A keyboard's room, drawn plainly: three rows of keys and a space bar. */
+@Composable
+private fun Keyboard(modifier: Modifier) {
+    val bg = if (colors.dark) Color(0xFF1A1A1D) else Color(0xFFD3D6DC)
+    val key = if (colors.dark) Color(0xFF38383E) else Color.White
+    androidx.compose.foundation.Canvas(modifier.background(bg)) {
+        val gap = 6.dp.toPx()
+        val side = 4.dp.toPx()
+        val top = 10.dp.toPx()
+        val rowH = (size.height - top - 34.dp.toPx()) / 4
+        val w = (size.width - 2 * side) / 10
+        fun keyAt(x: Float, y: Float, kw: Float) = drawRoundRect(
+            key, androidx.compose.ui.geometry.Offset(x + gap / 2, y + gap / 2),
+            androidx.compose.ui.geometry.Size(kw - gap, rowH - gap), androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
+        )
+        listOf(10 to 0f, 9 to 0.5f, 7 to 1.5f).forEachIndexed { r, (n, indent) ->
+            repeat(n) { i -> keyAt(side + (indent + i) * w, top + r * rowH, w) }
+        }
+        val y = top + 3 * rowH
+        keyAt(side, y, 1.5f * w)
+        keyAt(side + 1.5f * w, y, w)
+        keyAt(side + 2.5f * w, y, 5f * w)
+        keyAt(side + 7.5f * w, y, w)
+        keyAt(side + 8.5f * w, y, 1.5f * w)
+    }
+}
+
+/** The weigh-in sheet over the Health page, at one of its steps. */
+@Composable
+private fun WeighInOver(state: com.xern.xrnfit.scale.ScaleNow, dark: Boolean = true) =
+    SheetOver(dark, page = { HealthContent(sampleHealth, weighIn = {}) }) { WeighInBody(state, samplePerson, 78.65) }
 
 private val sampleWeighed = com.xern.xrnfit.scale.Weighed("scale-1", at(7, 12), 78.45, 512, 510, fat = 17.5)
 
 @Preview(name = "Weigh in: step on", widthDp = 393, heightDp = 850)
 @Composable
-fun WeighInWaitingPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Waiting)
+fun WeighInWaitingPreview() = WeighInOver(com.xern.xrnfit.scale.ScaleNow.Waiting)
 
 @Preview(name = "Weigh in: live", widthDp = 393, heightDp = 850)
 @Composable
-fun WeighInLivePreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Measuring(78.4))
+fun WeighInLivePreview() = WeighInOver(com.xern.xrnfit.scale.ScaleNow.Measuring(78.4))
 
 @Preview(name = "Weigh in: result", widthDp = 393, heightDp = 850)
 @Composable
-fun WeighInResultPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed))
+fun WeighInResultPreview() = WeighInOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed))
 
 @Preview(name = "Weigh in: result light", widthDp = 393, heightDp = 850)
 @Composable
-fun WeighInResultLightPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed), dark = false)
+fun WeighInResultLightPreview() = WeighInOver(com.xern.xrnfit.scale.ScaleNow.Held(sampleWeighed), dark = false)
 
 @Preview(name = "Weigh in: failed", widthDp = 393, heightDp = 850)
 @Composable
-fun WeighInFailedPreview() = SheetOver(com.xern.xrnfit.scale.ScaleNow.Failed("The scale didn't answer. Step on it to wake it."))
+fun WeighInFailedPreview() = WeighInOver(com.xern.xrnfit.scale.ScaleNow.Failed("The scale didn't answer. Step on it to wake it."))
 
 @Preview(name = "Steps day", widthDp = 393, heightDp = 1300)
 @Composable
@@ -272,12 +320,12 @@ fun StepsWeekJumpedPreview() = Frame {
     TotalsContent(Amount.STEPS, "week", PERIOD_TABS, from, to, today, sampleDays, 6000, picked = 2, canForward = true, before = sampleDays, beforeFrom = bf, beforeTo = bt, onJump = {})
 }
 
-@Preview(name = "Steps year", widthDp = 393, heightDp = 1300)
+@Preview(name = "Steps year", widthDp = 393, heightDp = 2600)
 @Composable
 fun StepsYearPreview() = Frame(dark = false) {
     val (from, to) = periodOf("year", today, 0)
     val (bf, bt) = periodOf("year", today, 1)
-    TotalsContent(Amount.STEPS, "year", PERIOD_TABS, from, to, today, sampleYear, 6000, before = sampleAll, beforeFrom = bf, beforeTo = bt, onJump = {})
+    TotalsContent(Amount.STEPS, "year", PERIOD_TABS, from, to, today, sampleYear, 6000, before = sampleAll, beforeFrom = bf, beforeTo = bt, onJump = {}, onOpen = { _, _ -> }, streaks = sampleRuns, onRecap = {})
 }
 
 @Preview(name = "Steps day master", widthDp = 393, heightDp = 700)
@@ -286,9 +334,13 @@ fun StepsMasterDayPreview() = Frame {
     StepsDayContent(StepsDayView(today, today, sampleMinutes.map { it.copy(steps = it.steps * 19_480 / 8_231) }, 19_480.0, 6000, 13_400.0, 830.0, 9_100.0, at(19, 50)), onJump = {})
 }
 
-@Preview(name = "Jump to a date", widthDp = 393, heightDp = 700)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Preview(name = "Jump to a date", widthDp = 393, heightDp = 850)
 @Composable
-fun JumpPickerPreview() = Frame { JumpPicker(today.minusDays(40), today, {}, {}) }
+fun JumpPickerPreview() = SheetOver(page = { StepsPreviewPage() }) { DateBody(rememberJumpState(today.minusDays(40), today), "Go", {}) {} }
+
+@Composable
+private fun StepsPreviewPage() = HealthContent(sampleHealth, weighIn = {})
 
 @Preview(name = "Steps this week, midweek", widthDp = 393, heightDp = 900)
 @Composable
@@ -316,7 +368,7 @@ fun StepsMonthPreview() = Frame {
 @Preview(name = "Steps all", widthDp = 393, heightDp = 1300)
 @Composable
 fun StepsAllPreview() = Frame {
-    TotalsContent(Amount.STEPS, "all", PERIOD_TABS, LocalDate.of(2019, 12, 14), today, today, sampleAll, 6000)
+    TotalsContent(Amount.STEPS, "all", PERIOD_TABS, LocalDate.of(2019, 12, 14), today, today, sampleAll, 6000, onOpen = { _, _ -> })
 }
 
 @Preview(name = "Distance week", widthDp = 393, heightDp = 900)
@@ -437,6 +489,13 @@ fun SleepNapPreview() = Frame {
     SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), earlier, 480, sampleHeart, sampleSpo2, false), initialSleep = 1)
 }
 
+/** Removing the nap tapped, from the page's menu. */
+@Preview(name = "Sleep, a nap being removed", widthDp = 393, heightDp = 1000)
+@Composable
+fun SleepRemovePreview() = SheetOver(page = { SleepContent("night", {}, NightView(listOf(sampleNight(today), sampleNap), emptyList(), 480, sampleHeart, sampleSpo2, false), initialSleep = 1) }) {
+    ConfirmBody(removalTitle(sampleNap, sampleNight(today)), "Remove", {}, {}, danger = true, sub = removalSub(sampleNap))
+}
+
 private fun weighRange(range: String): WeighRange {
     val (from, to) = windowOf(range, today, 0)
     return WeighRange(range, from, to, today)
@@ -502,7 +561,7 @@ fun DevicesSetUpPreview() = Frame(dark = false) {
         DevicesView(
             watchStatus = "Not set up", scaleAddress = null, lastWeighing = null, healthAvailable = true, healthOk = false,
             uploading = false, lastUpload = null, problem = "Can't reach the server", pairing = "Step on the scale, then pick QN-Scale",
-            autostartOff = true, batteryRestricted = true,
+            autostartOff = true, batteryRestricted = true, watchUnlinked = true,
         ),
     )
 }
@@ -524,26 +583,154 @@ private val sampleBattery = (0 until 7 * 24 step 2).map { h ->
     com.xern.xrnfit.data.Charge(t, (100 - (h % 120) * 0.6).toInt().coerceIn(20, 100), false)
 }
 
-@Preview(name = "Watch", widthDp = 393, heightDp = 1900)
+/** The watch's own menu, made up: nine entries in the menu, Settings among them, and seven in More, two of each taken out. */
+private val sampleMenu = listOf(
+    com.xern.xrnfit.watch.MenuItem("workout", "Workout"),
+    com.xern.xrnfit.watch.MenuItem("heart", "Heart rate"),
+    com.xern.xrnfit.watch.MenuItem("spo2", "Blood oxygen"),
+    com.xern.xrnfit.watch.MenuItem("sleep", "Sleep"),
+    com.xern.xrnfit.watch.MenuItem("stress", "Stress", shown = false),
+    com.xern.xrnfit.watch.MenuItem("weather", "Weather"),
+    com.xern.xrnfit.watch.MenuItem("alarm", "Alarm"),
+    com.xern.xrnfit.watch.MenuItem("notice", "Notifications", shown = false),
+    com.xern.xrnfit.watch.MenuItem("settings", "Settings", settings = true),
+    com.xern.xrnfit.watch.MenuItem("stopwatch", "Stopwatch", more = true),
+    com.xern.xrnfit.watch.MenuItem("timer", "Timer", more = true),
+    com.xern.xrnfit.watch.MenuItem("torch", "Flashlight", more = true),
+    com.xern.xrnfit.watch.MenuItem("music", "Music", shown = false, more = true),
+    com.xern.xrnfit.watch.MenuItem("phone", "Find phone", more = true),
+    com.xern.xrnfit.watch.MenuItem("breathe", "Breathing", more = true),
+    com.xern.xrnfit.watch.MenuItem("events", "Events", shown = false, more = true),
+)
+
+private val sampleKinds = listOf(
+    com.xern.xrnfit.watch.NoteKind("offers", "Offers", on = false),
+    com.xern.xrnfit.watch.NoteKind("orders", "Orders"),
+    com.xern.xrnfit.watch.NoteKind("support_v2"),
+)
+
+private val sampleApps = listOf(NoteApp("a", "Messages", 12, true), NoteApp("b", "Mail", 4, true, sampleKinds), NoteApp("c", "Chat", null, false))
+
+/** The Watch page with everything the watch has said: its own steps, faces (one going on), alarms and its menu. */
+@Preview(name = "Watch", widthDp = 393, heightDp = 1330)
 @Composable
 fun WatchPreview() = Frame {
     WatchContent(
         WatchView(
             ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
-            log = sampleBattery, heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
-            apps = listOf(NoteApp("a", "Messages", 12, true), NoteApp("b", "Mail", 4, true), NoteApp("c", "Chat", null, false)),
-            events = sampleEvents, firmware = "2.2.110", address = "00:00:5E:00:53:02", now = at(19, 50),
+            log = sampleBattery, heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0, weatherPlace = "Testville",
+            alarms = sampleAlarms, apps = sampleApps, events = sampleEvents, firmware = "2.2.110", address = "00:00:5E:00:53:02",
+            faces = sampleFaces, faceNow = sampleFaceNow, facePictures = samplePictures(sampleFaces), shipped = sampleShipped(),
+            faceUpload = com.xern.xrnfit.watch.FaceUpload("xrnfit Ladder", 41, 63, OwnFace.LADDER.id),
+            menu = sampleMenu, watchSteps = 8_231, quiet = sampleQuiet, now = at(19, 50),
         ),
     )
 }
 
-@Preview(name = "Watch heart alerts", widthDp = 393, heightDp = 900)
+/** The ⋮ gives way to Stop while the watch buzzes. */
+@Preview(name = "Watch, being found", widthDp = 393, heightDp = 960)
 @Composable
-fun WatchHeartAlertsPreview() = Frame(dark = false) {
+fun WatchFindingPreview() = Frame {
+    WatchContent(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 64, log = sampleBattery, firmware = "2.2.110", finding = true, now = at(19, 50)))
+}
+
+/** Light, away: no faces, no steps of the watch's own today, a menu never listed, the alarms all off. */
+@Preview(name = "Watch away, light", widthDp = 393, heightDp = 960)
+@Composable
+fun WatchAwayLightPreview() = Frame(dark = false) {
     WatchContent(
         WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Away", ok = false, battery = 64, lastSync = at(15, 2),
+            log = sampleBattery, heartEvery = 10, nextColourGoal = false,
+            alarms = sampleAlarms.map { it.copy(on = false) }, notes = false, firmware = "2.2.110", now = at(19, 50),
+        ),
+    )
+}
+
+@Preview(name = "Watch menu", widthDp = 393, heightDp = 1300)
+@Composable
+fun WatchMenuPreview() = Frame {
+    WatchMenuPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, menu = sampleMenu, now = at(19, 50)))
+}
+
+@Preview(name = "Watch menu, light", widthDp = 393, heightDp = 1300)
+@Composable
+fun WatchMenuLightPreview() = Frame(dark = false) {
+    WatchMenuPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, menu = sampleMenu, now = at(19, 50)))
+}
+
+/** Heart rate held by its handle and dragged down past two rows: they have moved up to make room. */
+@Preview(name = "Watch menu, a row dragged", widthDp = 393, heightDp = 900)
+@Composable
+fun WatchMenuDragPreview() = Frame {
+    val px = with(androidx.compose.ui.platform.LocalDensity.current) { 104.dp.toPx() }
+    WatchMenuPage(
+        WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, menu = sampleMenu, now = at(19, 50)),
+        held = MenuHeld("heart", px),
+    )
+}
+
+/** A tap on an entry of More: up, down, and out of More. */
+@Preview(name = "Watch menu, an entry tapped", widthDp = 393, heightDp = 850)
+@Composable
+fun WatchMenuSheetPreview() = SheetOver(page = { WatchMenuPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, menu = sampleMenu)) }) {
+    MenuEntryBody(sampleMenu.first { it.code == "torch" }, sampleMenu, {}) {}
+}
+
+@Preview(name = "Watch alarms", widthDp = 393, heightDp = 600)
+@Composable
+fun WatchAlarmsPreview() = Frame {
+    AlarmsPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, alarms = sampleAlarms, now = at(19, 50)))
+}
+
+@Preview(name = "Watch device", widthDp = 393, heightDp = 850)
+@Composable
+fun WatchDevicePreview() = Frame {
+    DevicePage(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, log = sampleBattery, events = sampleEvents,
+            firmware = "2.2.110", address = "00:00:5E:00:53:02", now = at(19, 50),
+        ),
+    )
+}
+
+@Preview(name = "Watch notifications", widthDp = 393, heightDp = 900)
+@Composable
+fun WatchNotificationsPreview() = Frame {
+    NotificationsPage(
+        WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, pickedOnly = true, now = at(19, 50), apps = sampleApps),
+    )
+}
+
+/** A tap on an app: the kinds of its notifications, one without a name of its own. */
+@Preview(name = "Watch notification kinds", widthDp = 393, heightDp = 500)
+@Composable
+fun WatchNoteKindsPreview() = Frame {
+    NoteKindsPage(NoteApp("a", "Shop", 3, true, sampleKinds))
+}
+
+private val sampleQuiet = QuietDuring(known = setOf("Garden", "Homework", "Team meetings", "Work"))
+
+/** The calendars that hold "Get up" back, before any was picked. */
+@Preview(name = "Watch quiet during", widthDp = 393, heightDp = 500)
+@Composable
+fun WatchQuietDuringPreview() = Frame {
+    QuietDuringPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, quiet = sampleQuiet))
+}
+
+@Preview(name = "Watch log", widthDp = 393, heightDp = 900)
+@Composable
+fun WatchLogPreview() = Frame {
+    LogPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, events = sampleEvents, now = at(19, 50)))
+}
+
+@Preview(name = "Watch heart alerts", widthDp = 393, heightDp = 600)
+@Composable
+fun WatchHeartAlertsPreview() = Frame(dark = false) {
+    MonitoringPage(
+        WatchView(
             ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
-            heartEvery = 10, advancedSleep = true, alertHigh = 120, alertLow = 45, now = at(19, 50),
+            heartEvery = 10, advancedSleep = true, alertHigh = 120, alertLow = 45, weatherPlace = "Testville", now = at(19, 50),
         ),
     )
 }
@@ -554,23 +741,129 @@ private val sampleAlarms = listOf(
     com.xern.xrnfit.watch.proto.WatchAlarm(3, 13, 45, 0, on = true),
 )
 
-@Preview(name = "Watch monitoring", widthDp = 393, heightDp = 1100)
+/** The watch's three built-in faces (no pictures: the watch sends none), and xrnfit's Edge and Cards, Cards showing. */
+private val sampleFaces = listOf(
+    com.xern.xrnfit.watch.proto.WatchFace("1000001", "Swirl", active = false, canDelete = false),
+    com.xern.xrnfit.watch.proto.WatchFace(OwnFace.EDGE.id, "xrnfit Edge", active = false, canDelete = true),
+    com.xern.xrnfit.watch.proto.WatchFace("1000002", "Dynamic data", active = false, canDelete = false),
+    com.xern.xrnfit.watch.proto.WatchFace(OwnFace.CARDS.id, "xrnfit Cards", active = true, canDelete = true),
+    com.xern.xrnfit.watch.proto.WatchFace("1000003", "Step space", active = false, canDelete = false),
+)
+
+private val sampleFaceNow = FaceNow(java.time.LocalDateTime.of(2026, 3, 9, 19, 50), 16_400.0, 10_000, battery = 87)
+
+/** A made-up picture of a face that isn't xrnfit's: a glow in [glow] behind a large time. */
+private fun sampleFacePicture(glow: Color, time: String): androidx.compose.ui.graphics.ImageBitmap {
+    val bmp = androidx.compose.ui.graphics.ImageBitmap(320, 385)
+    val canvas = androidx.compose.ui.graphics.Canvas(bmp)
+    androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+        androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr, canvas, androidx.compose.ui.geometry.Size(320f, 385f),
+    ) {
+        drawRect(Color.Black)
+        drawCircle(
+            androidx.compose.ui.graphics.Brush.radialGradient(listOf(glow, Color.Transparent), center = androidx.compose.ui.geometry.Offset(200f, 170f), radius = 190f),
+            radius = 190f, center = androidx.compose.ui.geometry.Offset(200f, 170f),
+        )
+        drawIntoCanvas {
+            it.nativeCanvas.drawText(time, 160f, 230f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE; textSize = 120f; textAlign = android.graphics.Paint.Align.CENTER
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+        }
+    }
+    return bmp
+}
+
+/** The pictures the Watch page has for [faces]: xrnfit's from their files, as WatchPage finds them. */
+@Composable
+private fun samplePictures(faces: List<com.xern.xrnfit.watch.proto.WatchFace>): Map<String, androidx.compose.ui.graphics.ImageBitmap> {
+    val bundled = sampleShipped().mapNotNull { f -> f.picture?.let { f.id to it } }.toMap()
+    return facePicturesFor(faces.map { it.id }, bundled, emptyMap())
+}
+
+@Preview(name = "Watch monitoring", widthDp = 393, heightDp = 700)
 @Composable
 fun WatchMonitoringPreview() = Frame {
-    WatchContent(
+    MonitoringPage(
         WatchView(
             ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
             heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
             spo2 = com.xern.xrnfit.watch.proto.Spo2Config(allDayCapable = 1, mode = com.xern.xrnfit.watch.proto.Spo2Config.ALL_DAY, interval = 10),
-            stressAllDay = true, alarms = sampleAlarms, now = at(19, 50),
+            stressAllDay = true, now = at(19, 50),
         ),
     )
 }
 
-@Preview(name = "Watch monitoring, plain switch", widthDp = 393, heightDp = 1100)
+/** The thirteen faces that come with the app, as their files picture them; made-up pictures when the preview can't read the assets. */
+@Composable
+private fun sampleShipped(): List<ShippedFace> {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.remember {
+        // The renderer can't list the assets, but may open them by name.
+        val names = listOf("edge", "cards", "ladder", "stack", "horizon", "dial", "gauge", "spoken", "ink", "prism", "stars", "lantern", "marquee")
+        runCatching { loadShippedFaces(context, names.map { "xrnfit-$it.face" }) }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: listOf("Edge", "Cards", "Ladder", "Stack", "Horizon", "Dial", "Gauge", "Spoken", "Ink", "Prism", "Stars", "Lantern", "Marquee")
+                .mapIndexed { i, name ->
+                    val glow = listOf(Color(0xFF5B9BFF), Color(0xFFE04E9A), Color(0xFFD9A441), Color(0xFF3FBF8F))[i % 4]
+                    ShippedFace("1672191%02d".format(i + 1), name, "xrnfit-${name.lowercase()}.face", 100 + 25 * i, sampleFacePicture(glow, "%02d".format(i + 8)))
+                }
+    }
+}
+
+/** The watch's three built-in faces, Ladder showing and an older Edge, as the gallery sees them. */
+private val galleryFaces = listOf(
+    com.xern.xrnfit.watch.proto.WatchFace("1000001", "Swirl", active = false, canDelete = false),
+    com.xern.xrnfit.watch.proto.WatchFace("1000002", "Dynamic data", active = false, canDelete = false),
+    com.xern.xrnfit.watch.proto.WatchFace("1000003", "Step space", active = false, canDelete = false),
+    com.xern.xrnfit.watch.proto.WatchFace(OwnFace.LADDER.id, "xrnfit Ladder", active = true, canDelete = true),
+    com.xern.xrnfit.watch.proto.WatchFace(OwnFace.EDGE.id, "xrnfit Edge", active = false, canDelete = true),
+)
+
+@Preview(name = "Face gallery", widthDp = 393, heightDp = 1180)
+@Composable
+fun FaceGalleryPreview() = Frame {
+    FaceGalleryPage(
+        WatchView(
+            ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, now = at(19, 50),
+            faces = galleryFaces, shipped = sampleShipped(),
+            faceUpload = com.xern.xrnfit.watch.FaceUpload("xrnfit Horizon", 41, 63, "167219105"),
+        ),
+    )
+}
+
+@Preview(name = "Face gallery, light, away", widthDp = 393, heightDp = 600)
+@Composable
+fun FaceGalleryAwayPreview() = Frame(dark = false) {
+    FaceGalleryPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Out of reach", ok = false, now = at(19, 50), shipped = sampleShipped()))
+}
+
+/** A full watch: the faces that may come off, one picked; Ladder shows, so it isn't offered. */
+@Preview(name = "Watch full", widthDp = 393, heightDp = 850)
+@Composable
+fun WatchFullPreview() {
+    val faces = galleryFaces + com.xern.xrnfit.watch.proto.WatchFace(OwnFace.STACK.id, "xrnfit Stack", active = false, canDelete = true)
+    SheetOver(page = { FaceGalleryPreviewPage() }) {
+        FullBody(com.xern.xrnfit.watch.removableFaces(faces), OwnFace.STACK.id, sampleFaceNow, samplePictures(faces), {}, {}) {}
+    }
+}
+
+@Composable
+private fun FaceGalleryPreviewPage() = FaceGalleryPage(
+    WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, now = at(19, 50), faces = galleryFaces, shipped = sampleShipped()),
+)
+
+/** A tap on a face of the gallery that isn't on the watch: Put on, beside Cancel. */
+@Preview(name = "Face gallery, a face picked", widthDp = 393, heightDp = 850)
+@Composable
+fun FaceGallerySheetPreview() {
+    val face = sampleShipped().first { it.name == "Stars" }
+    SheetOver(page = { FaceGalleryPreviewPage() }) { GalleryBody(face, FaceMark.NONE, listOf(GalleryAct.PUT_ON), {}) {} }
+}
+
+@Preview(name = "Watch monitoring, plain switch", widthDp = 393, heightDp = 700)
 @Composable
 fun WatchMonitoringLightPreview() = Frame(dark = false) {
-    WatchContent(
+    MonitoringPage(
         WatchView(
             ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
             heartEvery = 10, advancedSleep = true, alertHigh = 0, alertLow = 0,
@@ -581,13 +874,11 @@ fun WatchMonitoringLightPreview() = Frame(dark = false) {
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Preview(name = "Alarm editor", widthDp = 393, heightDp = 640)
+@Preview(name = "Alarm editor", widthDp = 393, heightDp = 850)
 @Composable
-fun AlarmEditorPreview() = Frame {
+fun AlarmEditorPreview() = SheetOver(page = { WatchPagePreviewPage() }) {
     val time = androidx.compose.material3.rememberTimePickerState(6, 30, true)
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
-        FitCard { AlarmEditor(time, 0b0011111) {} }
-    }
+    AlarmBody(time, 0b0011111, {}, onDelete = {}, onClose = {}) {}
 }
 
 @Preview(name = "Watch to set up", widthDp = 393, heightDp = 800)
@@ -601,7 +892,7 @@ fun WatchSetUpPreview() = Frame {
 private val sampleMe = MeView(
     "sam", "home.example", 6000, 480, 181, 1992, LocalDate.of(1992, 8, 21), com.xern.xrnfit.data.Sex.MALE,
     weightGoal = 76.0, latestKg = 78.45, held = com.xern.xrnfit.data.Held(steps = 2400, sleep = 700, weight = 520, first = "2019-12-14", last = "2026-11-15"),
-    today = today, update = com.xern.xrnfit.data.UpdateState.UpToDate,
+    today = today, update = com.xern.xrnfit.data.UpdateState.UpToDate, energyGoal = 240,
 )
 
 @Preview(name = "Me", widthDp = 393, heightDp = 1100)
@@ -619,3 +910,245 @@ fun MeUpdatePreview() = Frame { MeContent(sampleMe.copy(update = com.xern.xrnfit
 @Preview(name = "Sign in", widthDp = 393, heightDp = 700)
 @Composable
 fun SignInPreview() = Frame { SignInScreen("https://home.example", "sam") { _, _, _, _ -> null } }
+
+/** The month in its sheet from the Health page's day chooser. */
+@Preview(name = "Month drop", widthDp = 393, heightDp = 850)
+@Composable
+fun MonthDropPreview() = SheetOver(page = { StepsPreviewPage() }) {
+    val month = java.time.YearMonth.from(today)
+    val steps = sampleDays.mapNotNull { d -> runCatching { LocalDate.parse(d.date) }.getOrNull()?.let { it to d.steps } }.toMap() +
+        (1..today.dayOfMonth).associate { n -> month.atDay(n) to listOf(4_200.0, 6_400.0, 9_300.0, 12_600.0, 15_400.0, 19_800.0, 7_100.0, 0.0)[n % 8] }
+    MonthBody(month, today, today.minusDays(2), steps, 6000, {}, {}) {}
+}
+
+/** Every tier's big ring and small ring side by side: under the goal, then 1×, 1.5×, 2×, 2.5× and 3×. */
+@Preview(name = "Tier rings", widthDp = 393, heightDp = 760)
+@Composable
+fun TierRingsPreview() = Frame {
+    val shares = listOf(0.62, 1.2, 1.7, 2.2, 2.7, 3.3)
+    androidx.compose.foundation.layout.Column(Modifier.padding(12.dp)) {
+        shares.chunked(2).forEach { row ->
+            androidx.compose.foundation.layout.Row {
+                row.forEach { s ->
+                    HeroRing(s * 10_000, 10_000, Modifier.size(184.dp), stroke = 13.dp) {
+                        Text(com.xern.xrnfit.data.count(s * 10_000), style = Type.value, color = tierInk(com.xern.xrnfit.data.stepTier(s * 10_000, 10_000)))
+                    }
+                }
+            }
+        }
+        androidx.compose.foundation.layout.Row(Modifier.padding(top = 12.dp)) {
+            (shares + listOf(0.0, 1.0)).forEach { s ->
+                DayRing(s * 10_000, 10_000, Modifier.padding(4.dp).size(36.dp), future = s == 0.0)
+            }
+        }
+    }
+}
+
+/**
+ * The four home-screen widgets as the phone draws them, at the home screen's own cell sizes (203 dp
+ * a 2×2), on a dark and a light home screen. The widget list's pictures are cut from this.
+ */
+@Preview(name = "Widgets", widthDp = 478, heightDp = 1402)
+@Composable
+fun WidgetPreview() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val faces = com.xern.xrnfit.widget.Faces(
+        runCatching { androidx.core.content.res.ResourcesCompat.getFont(context, com.xern.xrnfit.R.font.misans_semibold) }.getOrNull() ?: android.graphics.Typeface.DEFAULT_BOLD,
+        runCatching { androidx.core.content.res.ResourcesCompat.getFont(context, com.xern.xrnfit.R.font.misans_regular) }.getOrNull() ?: android.graphics.Typeface.DEFAULT,
+    )
+    val monday = weekOf(today).first
+    val shares = listOf(1.24, 0.86, 2.21, 1.72, 3.3, 0.7, 1.816)
+    val week = (0 until 7).map { i -> monday.plusDays(i.toLong()).takeIf { it <= today }?.let { shares[i] * 10_000 } }
+    val t = com.xern.xrnfit.widget.Today(week[(today.toEpochDay() - monday.toEpochDay()).toInt()], 10_000, monday, week, today)
+    androidx.compose.foundation.layout.Column {
+        for (dark in listOf(true, false)) {
+            val p = paletteOf(dark)
+            @Composable fun Widget(look: com.xern.xrnfit.widget.Look) = androidx.compose.foundation.Canvas(Modifier.size(if (look.wide) 406.dp else 203.dp, 203.dp)) {
+                widgetCard(p)
+                look.draw(this, p, faces, t)
+            }
+            androidx.compose.foundation.layout.Column(
+                Modifier.background(if (dark) androidx.compose.ui.graphics.Color(0xFF1E2A3E) else androidx.compose.ui.graphics.Color(0xFFD9E4F2)).padding(26.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(20.dp),
+            ) {
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(20.dp)) {
+                    Widget(com.xern.xrnfit.widget.Look.RING)
+                    Widget(com.xern.xrnfit.widget.Look.COUNT)
+                }
+                Widget(com.xern.xrnfit.widget.Look.RING_WEEK)
+                Widget(com.xern.xrnfit.widget.Look.COUNT_WEEK)
+            }
+        }
+    }
+}
+
+private val sampleRuns = listOf(
+    com.xern.xrnfit.data.TierRun(com.xern.xrnfit.data.StepTier.BRONZE, 8, 41),
+    com.xern.xrnfit.data.TierRun(com.xern.xrnfit.data.StepTier.SILVER, 6, 8),
+    com.xern.xrnfit.data.TierRun(com.xern.xrnfit.data.StepTier.GOLD, 2, 3),
+    com.xern.xrnfit.data.TierRun(com.xern.xrnfit.data.StepTier.DIAMOND, 0, 2),
+    com.xern.xrnfit.data.TierRun(com.xern.xrnfit.data.StepTier.MASTER, 0, 1),
+)
+
+/** Each colour's streak, dark and light. */
+@Preview(name = "Streaks", widthDp = 393, heightDp = 360)
+@Composable
+fun StreaksPreview() = androidx.compose.foundation.layout.Column {
+    for (dark in listOf(true, false)) {
+        FitTheme(dark) { Box(Modifier.background(colors.bg).padding(16.dp)) { StreakCard(sampleRuns) } }
+    }
+}
+
+/** A year's colour calendar, dark and light, and every year's on All. */
+@Preview(name = "Year dots", widthDp = 393, heightDp = 760)
+@Composable
+fun YearDotsPreview() = androidx.compose.foundation.layout.Column {
+    val year = sampleYear.mapNotNull { d -> runCatching { LocalDate.parse(d.date) }.getOrNull()?.let { it to d.steps } }.toMap()
+    val all = sampleAll.mapNotNull { d -> runCatching { LocalDate.parse(d.date) }.getOrNull()?.let { it to d.steps } }.toMap()
+    for (dark in listOf(true, false)) {
+        FitTheme(dark) { Box(Modifier.background(colors.bg).padding(16.dp)) { YearDotsCard(today.year, year, 6000, today) {} } }
+    }
+    FitTheme(true) { Box(Modifier.background(colors.bg).padding(16.dp)) { YearStripsCard((2019..today.year).toList(), all, 2000, today) {} } }
+}
+
+/** A year's recap. */
+@Preview(name = "Recap", widthDp = 393, heightDp = 1100)
+@Composable
+fun RecapPreview() = Frame { RecapContent(today.year, sampleYear, sampleAll, 6000, today) }
+
+
+// ---- pop-ups ----------------------------------------------------------------------------------------
+
+private val sampleWatchView = WatchView(
+    ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+    log = sampleBattery, heartEvery = 10, advancedSleep = true, alertHigh = 120, alertLow = 0, weatherPlace = "Testville", now = at(19, 50),
+)
+
+@Composable
+private fun WatchPagePreviewPage() = WatchContent(sampleWatchView)
+
+/** A question with a red answer, over the Watch page. */
+@Preview(name = "Sheet: confirm", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetConfirmPreview() = SheetOver(page = { WatchPagePreviewPage() }) {
+    ConfirmBody("Forget watch?", "Forget", {}, {}, danger = true)
+}
+
+@Preview(name = "Sheet: confirm, light", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetConfirmLightPreview() = SheetOver(dark = false, page = { WatchPagePreviewPage() }) {
+    ConfirmBody("Delete 06:30?", "Delete", {}, {}, danger = true, sub = "Weekdays")
+}
+
+/** A setting picked from its choices, the watch's checked. */
+@Preview(name = "Sheet: picker", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetPickerPreview() = SheetOver(page = { WatchPagePreviewPage() }) {
+    PickBody("High alert", alertChoices(HIGH_ALERTS, 120), 120, ::alertLabel, {}, {})
+}
+
+/** "Get up": the minutes without a walk before the watch buzzes. */
+@Preview(name = "Sheet: get up", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetGetUpPreview() = SheetOver(page = { WatchPagePreviewPage() }) {
+    PickBody("Get up", GetUp.CHOICES, GetUp.DEFAULT_MIN, ::getUpLabel, {}, {})
+}
+
+@Preview(name = "Sheet: picker, light", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetPickerLightPreview() = SheetOver(dark = false, page = { MeContent(sampleMe) }) {
+    PickBody("Sex", listOf(com.xern.xrnfit.data.Sex.MALE, com.xern.xrnfit.data.Sex.FEMALE), com.xern.xrnfit.data.Sex.MALE, { if (it == com.xern.xrnfit.data.Sex.MALE) "Male" else "Female" }, {}, {})
+}
+
+/** What a tap on one of the watch's built-in faces offers, over the Watch page. */
+@Preview(name = "Sheet: face menu", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetFaceMenuPreview() = SheetOver(page = { WatchMonitoringPreviewPage() }) {
+    val face = sampleFaces.first { it.id == "1000002" }
+    FaceMenuBody(face, null, sampleFaceNow, faceActs(face, emptySet()), {}) {}
+}
+
+/** A sheet of rows: a tap on an entry of the watch's menu, the top one, so it can't go up. */
+@Preview(name = "Sheet: menu, light", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetMenuLightPreview() = SheetOver(dark = false, page = { WatchMenuPage(WatchView(ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, menu = sampleMenu)) }) {
+    MenuEntryBody(sampleMenu.first(), sampleMenu, {}) {}
+}
+
+/** A figure picked with the slider, with Clear at the heading's end. */
+@Preview(name = "Sheet: number", widthDp = 393, heightDp = 850)
+@Composable
+fun SheetNumberPreview() = SheetOver(page = { MeContent(sampleMe) }) {
+    NumberBody("Weight", 760, {}, 300..1500, 5, colors.weight, { String.format(java.util.Locale.ENGLISH, "%.1f kg", it / 10.0) }, {}, clear = {}) {}
+}
+
+private val samplePlaces = listOf(
+    com.xern.xrnfit.data.WeatherPlace("Testville", -33.87, 151.21, "New South Wales", "Australia"),
+    com.xern.xrnfit.data.WeatherPlace("Testville Heights", -33.9, 151.1, "New South Wales", "Australia"),
+    com.xern.xrnfit.data.WeatherPlace("Testville", 40.71, -74.0, "Ohio", "United States"),
+    com.xern.xrnfit.data.WeatherPlace("Testvale", 51.5, -0.12, "England", "United Kingdom"),
+    com.xern.xrnfit.data.WeatherPlace("Testville Bay", -41.3, 174.8, "Wellington", "New Zealand"),
+)
+
+/** The weather's place search with the keyboard up: the places found right under the field, above it. */
+@Preview(name = "Place search", widthDp = 393, heightDp = 850)
+@Composable
+fun PlaceSearchPreview() = SheetOver(keyboard = 300.dp, page = { WatchPagePreviewPage() }) {
+    PlaceBody("Testville", "Testv", {}, PlaceFind("Testv", samplePlaces), {}, {})
+}
+
+/** Before anything is typed: the place there now, checked, and Off. */
+@Preview(name = "Place search, nothing typed", widthDp = 393, heightDp = 850)
+@Composable
+fun PlaceSearchIdlePreview() = SheetOver(keyboard = 300.dp, page = { WatchPagePreviewPage() }) {
+    PlaceBody("Testville", "", {}, PlaceFind(), {}, {})
+}
+
+/** Still looking, then the server out of reach. */
+@Preview(name = "Place search, looking", widthDp = 393, heightDp = 850)
+@Composable
+fun PlaceSearchLookingPreview() = SheetOver(dark = false, keyboard = 300.dp, page = { WatchPagePreviewPage() }) {
+    PlaceBody(null, "Testv", {}, PlaceFind("Test", samplePlaces.take(2), looking = true), {}, {})
+}
+
+@Preview(name = "Place search, unreached", widthDp = 393, heightDp = 850)
+@Composable
+fun PlaceSearchUnreachedPreview() = SheetOver(keyboard = 300.dp, page = { WatchPagePreviewPage() }) {
+    PlaceBody(null, "Testville", {}, PlaceFind("Testville", unreached = true), {}, {})
+}
+
+@Composable
+private fun WatchMonitoringPreviewPage() = WatchContent(
+    WatchView(
+        ready = true, name = "Redmi Watch 5 Active", state = "Connected", ok = true, battery = 87, lastSync = at(19, 15),
+        heartEvery = 10, now = at(19, 50), faces = sampleFaces, faceNow = sampleFaceNow, facePictures = samplePictures(sampleFaces), shipped = sampleShipped(),
+    ),
+)
+
+/** The Faces card alone, light: xrnfit's faces by their files' pictures, the built-in ones quiet, Add at the end. */
+@Preview(name = "Faces card, light", widthDp = 393, heightDp = 260)
+@Composable
+fun FacesCardLightPreview() = Frame(dark = false) {
+    androidx.compose.foundation.layout.Column(Modifier.padding(16.dp)) {
+        FacesTitle(13) {}
+        FacesCard(sampleFaces, null, sampleFaceNow, samplePictures(sampleFaces), sampleShipped(), WatchActions())
+    }
+}
+
+/** A made-up photo of a watch on a desk: grey around a dark screen with a ring and a figure. */
+private fun samplePhoto(): androidx.compose.ui.graphics.ImageBitmap {
+    val img = androidx.compose.ui.graphics.ImageBitmap(1200, 900)
+    val c = androidx.compose.ui.graphics.Canvas(img)
+    val p = androidx.compose.ui.graphics.Paint()
+    p.color = Color(0xFF6B6F76); c.drawRect(0f, 0f, 1200f, 900f, p)
+    p.color = Color(0xFF2B2D31); c.drawRoundRect(560f, 260f, 860f, 640f, 70f, 70f, p)
+    p.color = Color.Black; c.drawRoundRect(590f, 290f, 830f, 610f, 56f, 56f, p)
+    p.color = Color(0xFFFF8A3D); c.drawCircle(androidx.compose.ui.geometry.Offset(710f, 420f), 70f, p)
+    p.color = Color.Black; c.drawCircle(androidx.compose.ui.geometry.Offset(710f, 420f), 52f, p)
+    p.color = Color.White; c.drawRect(660f, 530f, 760f, 556f, p)
+    return img
+}
+
+@Preview(name = "Face photo frame", widthDp = 393, heightDp = 640)
+@Composable
+fun FacePhotoFramePreview() = Frame { SheetFrame { PhotoFrameBody("Swirl", samplePhoto(), {}, {}) } }

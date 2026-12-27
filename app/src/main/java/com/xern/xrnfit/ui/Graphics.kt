@@ -47,9 +47,6 @@ import com.xern.xrnfit.data.GOLD_TIMES
 import com.xern.xrnfit.data.MASTER_TIMES
 import com.xern.xrnfit.data.niceTicks
 import com.xern.xrnfit.data.SILVER_TIMES
-import com.xern.xrnfit.data.stepTier
-import com.xern.xrnfit.data.ticked
-import com.xern.xrnfit.data.lapsOf
 import com.xern.xrnfit.data.arcAt
 import kotlin.math.abs
 import kotlin.math.max
@@ -59,87 +56,12 @@ import kotlin.math.roundToInt
 // Everything drawn by hand on a Canvas: rings, bars, stripes, gauges. No chart library.
 
 /**
- * Concentric progress rings, the outermost first. Past 100% a ring keeps going round, as Google
- * Fit's do: the lap is drawn a shade lighter over the full ring, with a shadow under its head so
- * the two can be told apart.
- */
-@Composable
-fun Rings(rings: List<Pair<Float, Color>>, modifier: Modifier = Modifier, stroke: Dp = 16.dp, gap: Dp = 6.dp, label: String = "Progress rings") {
-    val g = gloss()
-    Canvas(modifier.semantics { contentDescription = label }) {
-        val w = stroke.toPx()
-        rings.forEachIndexed { i, (progress, color) ->
-            val inset = w / 2 + i * (w + gap.toPx())
-            val box = Size(size.width - inset * 2, size.height - inset * 2)
-            if (box.width <= 0) return@forEachIndexed
-            val topLeft = Offset(inset, inset)
-            if (color == g.black) {
-                masterRing(g, Offset(size.width / 2, size.height / 2), box.width / 2, w, progress)
-                return@forEachIndexed
-            }
-            drawArc(color.copy(alpha = 0.18f), 0f, 360f, false, topLeft, box, style = Stroke(w))
-            val laps = lapsOf(progress.toDouble())
-            if (laps.laps == 0) {
-                val sweep = 360f * laps.rest
-                if (sweep > 0f) drawArc(color, -90f, max(sweep, 1f), false, topLeft, box, style = Stroke(w, cap = StrokeCap.Round))
-                return@forEachIndexed
-            }
-            drawArc(color, 0f, 360f, false, topLeft, box, style = Stroke(w))
-            val lap = lerp(color, Color.White, 0.22f)
-            val sweep = 360f * laps.rest
-            // The head's shadow first, a little ahead of it, so the lap seems to lie on the ring.
-            val r = box.width / 2
-            val c = Offset(size.width / 2, size.height / 2)
-            val angle = Math.toRadians((-90.0 + max(sweep, 4f)))
-            val head = Offset(c.x + (r * kotlin.math.cos(angle)).toFloat(), c.y + (r * kotlin.math.sin(angle)).toFloat())
-            val ahead = Math.toRadians((-90.0 + max(sweep, 4f) + 6))
-            val shadowAt = Offset(c.x + (r * kotlin.math.cos(ahead)).toFloat(), c.y + (r * kotlin.math.sin(ahead)).toFloat())
-            drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent), shadowAt, w * 0.95f), w * 0.95f, shadowAt)
-            if (sweep > 0.5f) drawArc(lap, -90f, sweep, false, topLeft, box, style = Stroke(w, cap = StrokeCap.Round))
-            drawCircle(lap, w / 2, head)
-        }
-    }
-}
-
-/**
- * A master ring, three goals or more: full and glossy, with the lap past the last whole goal drawn
- * a shade lighter over it and a shadow under its head, as any ring past 100% is.
- */
-private fun DrawScope.masterRing(g: Gloss, c: Offset, r: Float, w: Float, progress: Float) {
-    masterArc(g, c, r, w, -90f, 360f)
-    val sweep = 360f * lapsOf(progress.toDouble()).rest
-    if (sweep < 0.5f) return
-    val angle = Math.toRadians((-90.0 + max(sweep, 4f) + 6))
-    val shadowAt = Offset(c.x + (r * kotlin.math.cos(angle)).toFloat(), c.y + (r * kotlin.math.sin(angle)).toFloat())
-    drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent), shadowAt, w * 0.95f), w * 0.95f, shadowAt)
-    masterArc(g, c, r, w, -90f, sweep, lighter = true)
-}
-
-/**
- * A day's steps ring in its tier's colour, with a tick inside on a gold, diamond or master day only:
- * a ring just past the goal is bronze, not ticked. A [future] day, still to come, is a faint track.
- */
-@Composable
-fun DayRing(steps: Double?, goal: Int, modifier: Modifier = Modifier, stroke: Dp = 4.dp, future: Boolean = false) {
-    val tier = stepTier(steps, goal)
-    val color = if (future) colors.faint else tierColor(tier)
-    val ink = if (future) colors.faint else tierInk(tier)
-    val share = if (future) 0f else ((steps ?: 0.0) / goal.coerceAtLeast(1)).toFloat()
-    Box(modifier, Alignment.Center) {
-        Rings(listOf(share to color), Modifier.fillMaxSize(), stroke, gap = 0.dp, label = "${(share * 100).toInt()} percent of the goal")
-        if (!future && ticked(tier)) {
-            Canvas(Modifier.fillMaxSize(0.46f)) { tick(size.width / 2, size.height / 2, size.width / 2, ink, 2.2.dp.toPx()) }
-        }
-    }
-}
-
-/**
  * Bars for a run of slots (days, months), with the goal as a dashed line, as Google Fit's trend
  * cards draw them. [highlight] is drawn full colour, the rest a little paler. For steps ([tiers]):
  * a tick over each gold, diamond or master bar only, and the goal (1×), silver (1.5×), gold (2×),
  * diamond (2.5×) and master (3×) lines each in its tier's colour, so they tell apart; the higher ones
  * only when a bar reaches that high, as the axis isn't stretched to show them. A bar tinted master's
- * black is drawn glossy with sparks ([masterBar]).
+ * colour is drawn in its garnet gradient ([masterBar]).
  */
 @Composable
 fun GoalBars(
@@ -159,7 +81,7 @@ fun GoalBars(
     val silver = colors.silver
     val gold = colors.gold
     val diamond = colors.diamond
-    val g = gloss()
+    val g = garnet()
     val masterInk = colors.masterInk
     Canvas(modifier.semantics { contentDescription = "Bar chart" }) {
         val n = values.size.coerceAtLeast(1)
@@ -175,16 +97,13 @@ fun GoalBars(
                 val v = goal * times
                 if (v <= top) drawLine(c.copy(alpha = 0.85f), Offset(0f, lineAt(v)), Offset(size.width, lineAt(v)), 1.dp.toPx(), pathEffect = dash)
             }
-            // Master's line ends in a spark, so it isn't taken for silver's.
-            val m = goal * MASTER_TIMES
-            if (m <= top && g.black != masterInk) spark(Offset(size.width - 3.dp.toPx(), lineAt(m)), 3.5.dp.toPx())
         }
         values.forEachIndexed { i, v ->
             val x = i * slot + (slot - bar) / 2
             val h = if (v == null || v <= 0) 2.dp.toPx() else (v / top * plot).toFloat().coerceAtLeast(3.dp.toPx())
             val own = tints?.getOrNull(i) ?: color
-            val master = own == g.black && v != null && v > 0
-            val ink = if (own == g.black) masterInk else own
+            val master = own == g.base && v != null && v > 0
+            val ink = if (own == g.base) masterInk else own
             val tint = when {
                 v == null || v <= 0 -> faint
                 selected != null -> if (i == selected) own else own.copy(alpha = 0.32f)

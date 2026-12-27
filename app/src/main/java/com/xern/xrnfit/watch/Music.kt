@@ -217,7 +217,7 @@ class PhoneMusic(private val context: Context) {
             runCatching {
                 audio?.dispatchMediaKeyEvent(KeyEvent(at, at, KeyEvent.ACTION_DOWN, code, 0))
                 audio?.dispatchMediaKeyEvent(KeyEvent(at, at, KeyEvent.ACTION_UP, code, 0))
-            }
+            }.onFailure { Log.i(TAG, "can't send the media key: ${it.javaClass.simpleName}") }
             return
         }
         runCatching {
@@ -247,7 +247,7 @@ class PhoneMusic(private val context: Context) {
         }
         val followed = ArrayList<MediaController>()
         fun follow(list: List<MediaController>) = synchronized(followed) {
-            followed.forEach { runCatching { it.unregisterCallback(callback) } }
+            followed.forEach { c -> runCatching { c.unregisterCallback(callback) }.onFailure { Log.d(TAG, "a player went already: ${it.javaClass.simpleName}") } }
             followed.clear()
             list.forEach { c -> if (runCatching { c.registerCallback(callback, main) }.isSuccess) followed += c }
         }
@@ -271,8 +271,10 @@ class PhoneMusic(private val context: Context) {
         }
         ContextCompat.registerReceiver(context, volumeChanged, IntentFilter(VOLUME_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         return {
-            runCatching { context.unregisterReceiver(volumeChanged) }
-            if (listening) runCatching { sessions?.removeOnActiveSessionsChangedListener(sessionsChanged) }
+            runCatching { context.unregisterReceiver(volumeChanged) }.onFailure { Log.d(TAG, "volume: ${it.javaClass.simpleName}") }
+            if (listening) {
+                runCatching { sessions?.removeOnActiveSessionsChangedListener(sessionsChanged) }.onFailure { Log.d(TAG, "players: ${it.javaClass.simpleName}") }
+            }
             follow(emptyList())
         }
     }

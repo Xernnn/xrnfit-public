@@ -32,8 +32,8 @@ android {
         // usually starts at boot, after an update or from the hourly job, so the watch's volume
         // buttons and a call's Mute would do nothing on Android 17.
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.6.0"
+        versionCode = 56
+        versionName = "1.21.0"
         buildConfigField("String", "DEFAULT_ADDRESS", "\"${filled("hub.address")}\"")
         buildConfigField("String", "DEFAULT_USER", "\"${filled("hub.user")}\"")
     }

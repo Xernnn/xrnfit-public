@@ -7,6 +7,10 @@ import android.companion.CompanionDeviceManager
 import android.content.Context
 import android.content.IntentSender
 import android.util.Log
+import com.xern.xrnfit.watch.WatchAssociation
+import com.xern.xrnfit.watch.WatchPrefs
+import com.xern.xrnfit.watch.isAssociated
+import com.xern.xrnfit.watch.notTheWatch
 import java.util.Locale
 import java.util.regex.Pattern
 
@@ -56,12 +60,14 @@ object Pairing {
             .onFailure { Log.w(TAG, "can't watch for the scale: ${it.javaClass.simpleName}") }
     }
 
-    fun paired(context: Context): Boolean = cdm(context).myAssociations.isNotEmpty() && ScalePrefs(context).address != null
+    fun paired(context: Context): Boolean =
+        isAssociated(cdm(context).myAssociations.mapNotNull { it.deviceMacAddress?.toString() }, ScalePrefs(context).address)
 
+    /** Every association but the watch's ([WatchAssociation]), which Forget scale used to end too. */
     @Suppress("DEPRECATION")
     fun forget(context: Context) {
         val cdm = cdm(context)
-        for (info in cdm.myAssociations) {
+        for (info in notTheWatch(cdm.myAssociations, { it.deviceMacAddress?.toString() }, WatchPrefs(context).address)) {
             info.deviceMacAddress?.let { runCatching { cdm.stopObservingDevicePresence(it.toString().uppercase(Locale.ROOT)) } }
             runCatching { cdm.disassociate(info.id) }
         }

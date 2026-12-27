@@ -14,22 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -83,7 +75,6 @@ fun resultOf(w: Weighed, person: Person?, lastKg: Double?): WeighResult = WeighR
  * saved unseen ([ScaleState.watched]); a result can't be swiped away, only saved or discarded.
  * [onClose] gets the weighing when it was saved.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeighInSheet(onClose: (Weighed?) -> Unit) {
     val context = LocalContext.current
@@ -109,12 +100,6 @@ fun WeighInSheet(onClose: (Weighed?) -> Unit) {
             ScaleState.watched = false
         }
     }
-    val sheet = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        // No half-open stop: what rememberModalBottomSheetState(skipPartiallyExpanded = true) gave.
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        confirmValueChange = { it != SheetValue.Hidden || ScaleState.flow.value !is ScaleNow.Held },
-    )
     val lastKg = remember(state) { ScalePrefs(context).lastKg }
     fun answer(w: Weighed, save: Boolean) {
         // Idle first, so the sheet doesn't open again for the weighing just answered.
@@ -130,7 +115,8 @@ fun WeighInSheet(onClose: (Weighed?) -> Unit) {
         }
         onClose(null)
     }
-    ModalBottomSheet(::dismiss, sheetState = sheet, containerColor = colors.card) {
+    // A result goes only with Save or Discard: back and a tap outside leave it up.
+    Sheet({ if (ScaleState.flow.value !is ScaleNow.Held) dismiss() }) {
         WeighInBody(
             state, model?.person, lastKg,
             save = { (state as? ScaleNow.Held)?.let { answer(it.weighed, true) } },
@@ -158,7 +144,7 @@ fun WeighInBody(
     close: () -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().heightIn(min = 250.dp), Alignment.Center) {
@@ -175,33 +161,13 @@ fun WeighInBody(
             }
         }
         Spacer(Modifier.height(16.dp))
+        val color = colors.weight
         when (state) {
-            is ScaleNow.Held -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    discard,
-                    Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text),
-                ) { Text("Discard", style = Type.cardTitle) }
-                Box(Modifier.weight(1f)) { Action("Save", color = colors.weight, onClick = save) }
-            }
-            is ScaleNow.Failed -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    close,
-                    Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text),
-                ) { Text("Close", style = Type.cardTitle) }
-                Box(Modifier.weight(1f)) { Action("Try again", color = colors.weight, onClick = retry) }
-            }
-            is ScaleNow.Saved -> Action("Done", color = colors.weight, onClick = close)
-            is ScaleNow.Measuring -> Spacer(Modifier.height(48.dp))
-            else -> OutlinedButton(
-                close,
-                Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text),
-            ) { Text("Cancel", style = Type.cardTitle) }
+            is ScaleNow.Held -> SheetButtons(listOf(SheetButton("Discard", onClick = discard), SheetButton("Save", PillTone.MAIN, color = color, onClick = save)))
+            is ScaleNow.Failed -> SheetButtons(listOf(SheetButton("Close", onClick = close), SheetButton("Try again", PillTone.MAIN, color = color, onClick = retry)))
+            is ScaleNow.Saved -> SheetButtons(listOf(SheetButton("Done", PillTone.MAIN, color = color, onClick = close)))
+            is ScaleNow.Measuring -> Spacer(Modifier.height(50.dp))
+            else -> SheetButtons(listOf(cancel(close)))
         }
     }
 }

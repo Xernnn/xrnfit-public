@@ -1,5 +1,9 @@
 package com.xern.xrnfit.ui
 
+import com.xern.xrnfit.sync.RemovedSleeps
+import com.xern.xrnfit.sync.RemovedSleep
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.collectAsState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,13 +20,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SelectableDates
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -57,24 +58,20 @@ internal fun DetailBar(title: String, onBack: () -> Unit, action: (@Composable (
     }
 }
 
-/** A ⋮ menu for a page's rarely needed actions: (label, colour, what it does). */
+/** The sleeps removed by hand: hidden from the moment they are, before the hub knows. */
+@Composable
+internal fun rememberRemovedSleeps(): List<RemovedSleep> {
+    val context = LocalContext.current
+    val changes by RemovedSleeps.changes.collectAsState()
+    return remember(changes) { RemovedSleeps(context).all() }
+}
+
+/** A ⋮ for a page's rarely needed actions, (label, colour, what it does), in a sheet of rows. */
 @Composable
 internal fun OverflowMenu(items: List<Triple<String, Color, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton({ open = true }) { Icon(Icons.Filled.MoreVert, "More", tint = colors.text) }
-        DropdownMenu(open, { open = false }, containerColor = colors.card2) {
-            items.forEach { (label, color, act) ->
-                DropdownMenuItem(
-                    text = { Text(label, style = Type.body, color = color) },
-                    onClick = {
-                        open = false
-                        act()
-                    },
-                )
-            }
-        }
-    }
+    IconButton({ open = true }) { Icon(Icons.Filled.MoreVert, "More", tint = colors.text) }
+    if (open) MenuSheet(null, items.map { (label, color, act) -> MenuItem(label, color, act = act) }, { open = false })
 }
 
 /**
@@ -111,8 +108,21 @@ internal fun DayStepper(label: String, step: (Long) -> Unit, canForward: Boolean
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun JumpPicker(at: LocalDate, today: LocalDate, close: () -> Unit, pick: (LocalDate) -> Unit) {
+    val state = rememberJumpState(at, today)
+    Sheet(close) {
+        DateBody(state, "Go", close) { day ->
+            pick(day)
+            close()
+        }
+    }
+}
+
+/** The jump's picker state: [at] picked, any day up to [today] to pick. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberJumpState(at: LocalDate, today: LocalDate): DatePickerState {
     val last = today.toEpochDay() * DAY_MS
-    val state = rememberDatePickerState(
+    return rememberDatePickerState(
         initialSelectedDateMillis = minOf(at, today).toEpochDay() * DAY_MS,
         yearRange = FIRST_YEAR..today.year,
         selectableDates = object : SelectableDates {
@@ -120,6 +130,15 @@ internal fun JumpPicker(at: LocalDate, today: LocalDate, close: () -> Unit, pick
             override fun isSelectableYear(year: Int) = year <= today.year
         },
     )
+}
+
+/**
+ * A date picker in a sheet: the month (or the typed date, by its toggle), Cancel, and [action] once a
+ * day is picked, which gets the day. [headline] shows the day picked large above the month.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DateBody(state: DatePickerState, action: String, close: () -> Unit, headline: Boolean = true, pick: (LocalDate) -> Unit) {
     val pickerColors = DatePickerDefaults.colors(
         containerColor = colors.card,
         selectedDayContainerColor = colors.accent,
@@ -127,18 +146,15 @@ internal fun JumpPicker(at: LocalDate, today: LocalDate, close: () -> Unit, pick
         todayContentColor = colors.accent,
         selectedYearContainerColor = colors.accent,
     )
-    DatePickerDialog(
-        onDismissRequest = close,
-        confirmButton = {
-            TextButton({
-                state.selectedDateMillis?.let { pick(LocalDate.ofEpochDay(Math.floorDiv(it, DAY_MS))) }
-                close()
-            }, enabled = state.selectedDateMillis != null) { Text("Go", style = Type.cardTitle, color = colors.accent) }
-        },
-        dismissButton = { TextButton(close) { Text("Cancel", style = Type.cardTitle, color = colors.muted) } },
-        colors = pickerColors,
-    ) {
-        DatePicker(state, title = null, showModeToggle = true, colors = pickerColors)
+    val go = SheetButton(action, PillTone.MAIN, enabled = state.selectedDateMillis != null) {
+        state.selectedDateMillis?.let { pick(LocalDate.ofEpochDay(Math.floorDiv(it, DAY_MS))) }
+    }
+    // Not scrolled: the picker's own year list scrolls inside it.
+    SheetBody(null, listOf(cancel(close), go), scroll = false) {
+        // The month's seven columns need the sheet's whole width.
+        val wide = Modifier.bleed(20.dp).fillMaxWidth()
+        if (headline) DatePicker(state, wide, title = null, showModeToggle = true, colors = pickerColors)
+        else DatePicker(state, wide, title = null, headline = null, showModeToggle = true, colors = pickerColors)
     }
 }
 

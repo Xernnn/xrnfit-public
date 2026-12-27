@@ -1,16 +1,22 @@
 /*
  * The commands xrnfit sends the watch and reads back, from Gadgetbridge's Xiaomi services and protos
  * (XiaomiAuthService, XiaomiSystemService, XiaomiHealthService, XiaomiNotificationService,
- * XiaomiMusicService, XiaomiScheduleService; xiaomi.proto and wear_*.proto; AGPL-3.0,
- * https://codeberg.org/Freeyourgadget/Gadgetbridge, commits 3c30da0 and 73640f9). Only what xrnfit
- * uses: auth, clock, battery and device info, the user's profile, the heart-rate, SpO2 and stress
- * settings, activity files, notifications and calls, the music screen, and alarms.
+ * XiaomiMusicService, XiaomiScheduleService, XiaomiWatchfaceService, XiaomiWeatherService; xiaomi.proto
+ * and wear_*.proto; AGPL-3.0, https://codeberg.org/Freeyourgadget/Gadgetbridge, commits 3c30da0 and
+ * 73640f9). Only what xrnfit uses: auth, clock, battery and device info, the user's profile, the
+ * heart-rate, SpO2 and stress settings, activity files, the day's steps live, finding the phone and
+ * the watch, notifications and calls, the music screen, alarms, the watch's own menu, the list of
+ * watch faces (switching, deleting, and installing one from a file), and the weather: now, by the
+ * day and by the hour, with xrnfit's step count for the faces ([weatherNow]).
  *
  * Every command is Command{type = 1, subtype = 2, one body field, status = 100}.
  */
 package com.xern.xrnfit.watch.proto
 
+import com.xern.xrnfit.watch.MenuItem
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 /** A command from the watch. */
 class Command(bytes: ByteArray) {
@@ -19,6 +25,7 @@ class Command(bytes: ByteArray) {
     val subtype: Int = pr.int(2) ?: 0
     val status: Int? = pr.int(100)
     val auth: Pr? get() = pr.msg(3)
+    val watchface: Pr? get() = pr.msg(6)
     val system: Pr? get() = pr.msg(4)
     val notification: Pr? get() = pr.msg(9)
     val health: Pr? get() = pr.msg(10)
@@ -32,10 +39,12 @@ class Command(bytes: ByteArray) {
 object Type {
     const val AUTH = 1
     const val SYSTEM = 2
+    const val WATCHFACE = 4
     const val NOTIFICATION = 7
     const val HEALTH = 8
     const val SCHEDULE = 17
     const val MUSIC = 18
+    const val WEATHER = 10
     const val DATA_UPLOAD = 22
 }
 
@@ -87,6 +96,49 @@ object Commands {
         return command(Type.SYSTEM, CLOCK, 4, Pb().msg(4, clock))
     }
 
+    // ---- find phone and find watch (XiaomiSystemService; wear_system.proto) ---------------------------------------
+
+    /** From the watch, 2/17: system.findDevice (5), 0 to ring and 1 to stop ([Reports.findDevice]). */
+    const val FIND_PHONE = 17
+
+    /** 2/17 back: findDevice = 1, the phone was found, so the watch stops asking; Gadgetbridge's onFindPhone(false). */
+    fun phoneFound(): ByteArray = command(Type.SYSTEM, FIND_PHONE, 4, Pb().uint(5, 1))
+
+    /** 2/18: the watch buzzes from findDevice 0 to 1; from the watch, 1 when it was stopped there. */
+    const val FIND_WATCH = 18
+
+    fun findWatch(on: Boolean): ByteArray = command(Type.SYSTEM, FIND_WATCH, 4, Pb().uint(5, if (on) 0 else 1))
+
+    // ---- the watch's own menu (XiaomiSystemService; wear_system.proto) ----------------------------
+
+    const val MENU_GET = 29
+    const val MENU_SET = 30
+
+    /**
+     * 2/29: the watch answers with system.displayItems { displayItem { code, name, disabled,
+     * isSettings, unknown5, inMoreSection }… }, its menu in order ([Reports.menu]).
+     */
+    fun menuGet(): ByteArray = command(Type.SYSTEM, MENU_GET)
+
+    /**
+     * 2/30: system.displayItems as Gadgetbridge's setDisplayItems builds it, [items] in order (as
+     * [com.xern.xrnfit.watch.menuForWatch] lays them out): a shown entry with unknown5 = 1,
+     * inMoreSection only for one in More and isSettings = 1 only on the Settings entry; a hidden one
+     * with disabled and unknown5 = 1.
+     */
+    fun menuSet(items: List<MenuItem>): ByteArray {
+        val list = Pb()
+        items.forEach { m ->
+            val item = Pb().string(1, m.code).string(2, m.name)
+            if (!m.shown) item.bool(3, true)
+            if (m.shown && m.settings) item.uint(4, 1)
+            item.uint(5, 1)
+            if (m.shown && m.more) item.bool(6, true)
+            list.msg(1, item)
+        }
+        return command(Type.SYSTEM, MENU_SET, 4, Pb().msg(10, list))
+    }
+
     // ---- health (XiaomiHealthService) -----------------------------------------------------------
 
     const val USER_INFO = 0
@@ -101,8 +153,11 @@ object Commands {
     const val STRESS_GET = 14
     const val STRESS_SET = 15
 
-    /** The owner, for the watch's calories and stride: height cm, weight kg, birthday yyyymmdd, 1 male / 2 female. */
-    fun userInfo(heightCm: Int, weightKg: Float, birthday: Int, female: Boolean, age: Int, goalSteps: Int): ByteArray {
+    /**
+     * The owner, for the watch's calories and stride: height cm, weight kg, birthday yyyymmdd, 1 male
+     * / 2 female; and its goals: [goalSteps], and [goalCalories] kcal from moving for its calorie ring.
+     */
+    fun userInfo(heightCm: Int, weightKg: Float, birthday: Int, female: Boolean, age: Int, goalSteps: Int, goalCalories: Int): ByteArray {
         // Gadgetbridge's estimate, used for the watch's heart-rate zones.
         var maxHeartRate = Math.round(if (age <= 40) 220.0 - age else 207 - 0.7 * age).toInt()
         if (maxHeartRate !in 100..220) maxHeartRate = 175
@@ -112,7 +167,7 @@ object Commands {
             .uint(3, birthday)
             .uint(4, if (female) 2 else 1)
             .uint(5, maxHeartRate)
-            .uint(6, 350) // calories goal: Gadgetbridge's default
+            .uint(6, goalCalories)
             .uint(7, goalSteps)
             .uint(9, 12) // standing goal, hours: Gadgetbridge's default
             .uint(11, 30) // moving goal, minutes: Gadgetbridge's default
@@ -167,6 +222,16 @@ object Commands {
         return command(Type.HEALTH, SPO2_SET, 10, Pb().msg(7, spo2))
     }
 
+    /**
+     * 8/45 starts the watch's live stats, 8/46 stops them; while on, the watch sends 8/47 now and
+     * then. xrnfit doesn't start them: their steps count from the start, not the day's (18 Dec).
+     */
+    const val LIVE_STOP = 46
+    const val LIVE_STATS = 47
+
+    /** 8/46, no body: Gadgetbridge's sendRealtimeStats(false). */
+    fun liveStop(): ByteArray = command(Type.HEALTH, LIVE_STOP)
+
     fun stressGet(): ByteArray = command(Type.HEALTH, STRESS_GET)
 
     /** The stress setting as [c] has it: all-day tracking and the relax reminder, Gadgetbridge's setStressConfig. */
@@ -210,6 +275,134 @@ object Commands {
             else -> d.uint(3, WatchAlarm.WEEKLY).uint(4, a.days and WatchAlarm.EVERY_DAY)
         }
         return d.bool(5, a.on).uint(7, a.smart)
+    }
+
+    // ---- watch faces (XiaomiWatchfaceService; wear_watch_face.proto) ---------------------------
+
+    const val FACES = 0
+    const val FACE_SET = 1
+    const val FACE_DELETE = 2
+    const val FACE_INSTALL = 4
+
+    /** 4/0: the watch answers with watchface.watchfaceList { watchface { id, name, active, canDelete }… }. */
+    fun faces(): ByteArray = command(Type.WATCHFACE, FACES)
+
+    /** 4/1: watchface.watchfaceId, the face to show. The watch answers 4/1 with watchface.ack. */
+    fun faceSet(id: String): ByteArray = command(Type.WATCHFACE, FACE_SET, 6, Pb().string(2, id))
+
+    /** 4/2: watchface.watchfaceId, the face to delete; never the one shown, nor one built in ([WatchFace.deletable]). */
+    fun faceDelete(id: String): ByteArray = command(Type.WATCHFACE, FACE_DELETE, 6, Pb().string(2, id))
+
+    /**
+     * 4/4: watchface.watchfaceInstallStart { id, size }, before a face's upload. The watch answers 4/4
+     * with watchface.installStatus: 0 to go ahead ([Reports.faceInstallStatus]).
+     */
+    fun faceInstall(id: String, size: Int): ByteArray =
+        command(Type.WATCHFACE, FACE_INSTALL, 6, Pb().msg(6, Pb().string(1, id).uint(2, size)))
+
+    // ---- weather (XiaomiWeatherService; wear_weather.proto) --------------------------------------
+
+    const val WEATHER_NOW = 0
+    const val WEATHER_DAYS = 1
+    const val WEATHER_HOURS = 2
+    /** From the watch: it wants the weather again (its Weather screen opened). */
+    const val WEATHER_ASKED = 3
+    const val WEATHER_PLACES = 6
+    const val WEATHER_PLACE = 7
+    const val WEATHER_PREFS = 10
+
+    private val PUBLISHED = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
+
+    /** An ISO time as the watch takes it, to the second with the offset's colon. */
+    fun published(at: ZonedDateTime): String = at.truncatedTo(ChronoUnit.SECONDS).format(PUBLISHED)
+
+    /** The weather now as the watch shows it; a null figure is left out. */
+    data class WeatherNow(
+        /** The watch's own condition code, 0..33 ([com.xern.xrnfit.watch.WatchWeather.condition]). */
+        val condition: Int,
+        val degrees: Int? = null,
+        val humidity: Int? = null,
+        /** Wind on the Beaufort scale, with the degrees it comes from. */
+        val wind: Int? = null,
+        val windFrom: Int = 0,
+        val uv: Int? = null,
+        val pressureHpa: Float? = null,
+        /** xrnfit's step count for the day, where the faces read it: the air quality's figure. */
+        val steps: Int = 0,
+    )
+
+    /** A day's forecast: its condition, high and low, and sunrise and sunset ([published], or empty). */
+    data class WeatherDay(val condition: Int, val high: Int, val low: Int, val sunrise: String = "", val sunset: String = "")
+
+    /** An hour's forecast. */
+    data class WeatherHour(val condition: Int, val degrees: Int, val wind: Int, val windFrom: Int)
+
+    /** The unit the step count goes with, where the watch would name the air's quality. */
+    const val STEPS_UNIT = "Steps"
+
+    private fun unitValue(unit: String, value: Int) = Pb().string(1, unit).sint(2, value)
+
+    private fun range(from: Int, to: Int) = Pb().sint(1, from).sint(2, to)
+
+    private fun place(code: String, name: String) = Pb().string(1, code).string(2, name)
+
+    /** weather.metadata { published [at], city "", place [name], its [code], the current place }. */
+    private fun weatherMeta(code: String, name: String, at: ZonedDateTime) =
+        Pb().string(1, published(at)).string(2, "").string(3, name).string(4, code).bool(5, true)
+
+    /** 10/7: weather.location { code, name }, the place the watch keeps weather for. */
+    fun weatherPlace(code: String, name: String): ByteArray = command(Type.WEATHER, WEATHER_PLACE, 12, Pb().msg(5, place(code, name)))
+
+    /**
+     * 10/6: weather.locations { location { code, name } }, the watch's list of places as this one
+     * alone. A watch with room for only one answers status 1.
+     */
+    fun weatherPlaces(code: String, name: String): ByteArray =
+        command(Type.WEATHER, WEATHER_PLACES, 12, Pb().msg(4, Pb().msg(1, place(code, name))))
+
+    /** 10/10: weather.prefs { temperatureScale = 1 }, degrees Celsius, so the watch shows the number as sent. */
+    fun weatherCelsius(): ByteArray = command(Type.WEATHER, WEATHER_PREFS, 12, Pb().msg(6, Pb().uint(1, 1)))
+
+    /**
+     * 10/0: weather.current { metadata, condition, temperature, humidity, wind, uv, aqi, warning,
+     * pressure }, as Gadgetbridge fills it but for the air quality's figure, which carries [WeatherNow.steps].
+     */
+    fun weatherNow(code: String, name: String, at: ZonedDateTime, now: WeatherNow): ByteArray {
+        val current = Pb().msg(1, weatherMeta(code, name, at)).uint(2, now.condition)
+        now.degrees?.let { current.msg(3, unitValue("℃", it)) }
+        now.humidity?.let { current.msg(4, unitValue("%", it)) }
+        now.wind?.let { current.msg(5, unitValue(now.windFrom.toString(), it)) }
+        now.uv?.let { current.msg(6, unitValue("", it)) }
+        current.msg(7, unitValue(STEPS_UNIT, now.steps))
+        current.msg(8, Pb())
+        now.pressureHpa?.let { current.float(9, it * 100f) }
+        return command(Type.WEATHER, WEATHER_NOW, 12, Pb().msg(1, current))
+    }
+
+    /** 10/1: weather.forecast { metadata, entries }, a day each, today first. */
+    fun weatherDays(code: String, name: String, at: ZonedDateTime, days: List<WeatherDay>): ByteArray {
+        val entries = Pb()
+        days.forEach { d ->
+            entries.msg(
+                1,
+                Pb().msg(1, unitValue("Unknown", 0)).msg(2, range(d.condition, d.condition)).msg(3, range(d.high, d.low))
+                    .string(4, "℃").msg(5, Pb().string(1, d.sunrise).string(2, d.sunset)),
+            )
+        }
+        return command(Type.WEATHER, WEATHER_DAYS, 12, Pb().msg(2, Pb().msg(1, weatherMeta(code, name, at)).msg(2, entries)))
+    }
+
+    /** 10/2: weather.forecast { metadata, entries }, an hour each from this one. */
+    fun weatherHours(code: String, name: String, at: ZonedDateTime, hours: List<WeatherHour>): ByteArray {
+        val entries = Pb()
+        hours.forEach { h ->
+            entries.msg(
+                1,
+                Pb().msg(1, unitValue("Unknown", 0)).msg(2, range(0, h.condition)).msg(3, range(0, h.degrees))
+                    .string(4, "℃").msg(6, unitValue(h.windFrom.toString(), h.wind)),
+            )
+        }
+        return command(Type.WEATHER, WEATHER_HOURS, 12, Pb().msg(2, Pb().msg(1, weatherMeta(code, name, at)).msg(2, entries)))
     }
 
     // ---- notifications (XiaomiNotificationService) ----------------------------------------------
@@ -478,6 +671,9 @@ data class WatchNotification(
     val isCall: Boolean = false,
 )
 
+/** Whether the watch charges, is worn and thinks its wearer asleep; null for what it left out. */
+data class WatchBody(val charging: Boolean, val worn: Boolean?, val asleep: Boolean?)
+
 /** What the watch says about itself. */
 object Reports {
     /** 2/1: battery.level (0-100) and whether it charges. */
@@ -487,10 +683,34 @@ object Reports {
         return level to (battery.int(2) == 1)
     }
 
-    /** 2/78: basicDeviceState: charging, battery level, worn. */
-    fun deviceState(system: Pr?): Triple<Boolean, Int?, Boolean>? {
+    /**
+     * 2/17 and 2/18: whether it says start (findDevice 0, or left out, as Gadgetbridge reads it)
+     * rather than stop; null when the command has no system part.
+     */
+    fun findDevice(system: Pr?): Boolean? = system?.let { (it.int(5) ?: 0) == 0 }
+
+    /** 2/78: basicDeviceState: charging (1), battery level (2), worn (3), asleep (4). */
+    fun deviceState(system: Pr?): WatchBody? {
         val s = system?.msg(48) ?: return null
-        return Triple(s.bool(1) == true, s.int(2), s.bool(3) == true)
+        return WatchBody(charging = s.bool(1) == true, worn = s.bool(3), asleep = s.bool(4))
+    }
+
+    /**
+     * 2/29: the watch's menu, system.displayItems (10), in its order; null when the answer holds
+     * none. An entry without a code is left out; one without a name is named by its code.
+     */
+    fun menu(system: Pr?): List<MenuItem>? {
+        val items = system?.msg(10) ?: return null
+        return items.msgs(1).mapNotNull { d ->
+            val code = d.string(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            MenuItem(
+                code = code,
+                name = d.string(2)?.takeIf { it.isNotBlank() } ?: code,
+                shown = d.bool(3) != true,
+                more = d.bool(6) == true,
+                settings = d.int(4) == 1,
+            )
+        }
     }
 
     /** 2/2: firmware and model. */
@@ -506,6 +726,12 @@ object Reports {
     }
 
     /** 22/0 from the watch: error (0 = fine), where to resume, the part size. */
+    /**
+     * 4/4's answer: 0 to go ahead (also when the status is left out, as Gadgetbridge reads it),
+     * anything else no (2: the face is there already); null when the reply has no watchface part.
+     */
+    fun faceInstallStatus(command: Command): Int? = command.watchface?.let { it.int(5) ?: 0 }
+
     fun uploadAck(command: Command): Triple<Int, Int, Int?> {
         val ack = command.dataUpload?.msg(2)
         return Triple(ack?.int(2) ?: -1, ack?.int(4) ?: 0, ack?.int(5))
@@ -540,3 +766,20 @@ fun wantedHeartRate(
     alarmHigh = alertHigh?.coerceAtLeast(0) ?: current.alarmHigh,
     alarmLow = alertLow?.coerceAtLeast(0) ?: current.alarmLow,
 )
+
+/** A face on the watch, as its list names it ([Commands.faces]). */
+data class WatchFace(val id: String, val name: String, val active: Boolean, val canDelete: Boolean) {
+    /** Only a face that isn't built in and isn't the one showing can go, as Gadgetbridge allows. */
+    val deletable: Boolean get() = canDelete && !active
+
+    companion object {
+        /** WatchfaceList { WatchfaceInfo { id = 1, name = 2, active = 3, canDelete = 4 }… } in [watchface], or null without one. */
+        fun list(watchface: Pr?): List<WatchFace>? {
+            val list = watchface?.msg(1) ?: return null
+            return list.msgs(1).mapNotNull { f ->
+                val id = f.string(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                WatchFace(id, f.string(2)?.takeIf { it.isNotBlank() } ?: id, f.bool(3) ?: false, f.bool(4) ?: false)
+            }
+        }
+    }
+}

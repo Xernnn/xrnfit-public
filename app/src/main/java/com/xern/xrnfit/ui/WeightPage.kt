@@ -20,8 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -672,22 +670,23 @@ private fun WeighingList(shown: List<Weighing>, person: Person?, delete: ((Weigh
             // A tap offers Delete, for a weighing the hub can name (a guest's that was saved as the owner's).
             val canDelete = delete != null && deletionOf(w) != null
             SettingRow(whenOf(w.at), fat?.let { String.format(Locale.ENGLISH, "%.1f%%", it) }, onClick = if (canDelete) ({ asking = w }) else null) {
-                Box {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("${kg2(w.kg)} kg", style = Type.number, color = colors.text)
-                        Text(signedKg(ordered.getOrNull(i + 1)?.let { w.kg - it.kg }), style = Type.small, color = colors.muted)
-                    }
-                    DropdownMenu(asking == w, { asking = null }, containerColor = colors.card2) {
-                        DropdownMenuItem(
-                            text = { Text("Delete", style = Type.body, color = colors.bad) },
-                            onClick = {
-                                asking = null
-                                delete?.invoke(w)
-                            },
-                        )
-                    }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("${kg2(w.kg)} kg", style = Type.number, color = colors.text)
+                    Text(signedKg(ordered.getOrNull(i + 1)?.let { w.kg - it.kg }), style = Type.small, color = colors.muted)
                 }
             }
         }
+    }
+    asking?.let { w ->
+        ConfirmSheet(
+            "Delete ${kg2(w.kg)} kg?", "Delete",
+            onAction = {
+                asking = null
+                delete?.invoke(w)
+            },
+            onDismiss = { asking = null },
+            danger = true,
+            sub = whenOf(w.at),
+        )
     }
 }

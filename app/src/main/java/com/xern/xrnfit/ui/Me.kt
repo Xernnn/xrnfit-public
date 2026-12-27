@@ -16,19 +16,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDefaults
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -45,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.xern.xrnfit.BuildConfig
 import com.xern.xrnfit.data.DASH
+import com.xern.xrnfit.data.ENERGY_GOALS
 import com.xern.xrnfit.data.Held
 import com.xern.xrnfit.data.HealthNow
 import com.xern.xrnfit.data.Sex
@@ -76,12 +70,17 @@ data class MeView(
     val today: LocalDate = LocalDate.now(),
     /** A new build from the hub: ready, being fetched, or how the last look went. */
     val update: UpdateState? = null,
+    /** The watch's calorie goal, and whether the owner set it rather than it following [stepsGoal]. */
+    val energyGoal: Int = 0,
+    val energyGoalSet: Boolean = false,
 )
 
 /** What Me can change. */
 class MeActions(
     val setStepsGoal: (Int) -> Unit = {},
     val setSleepGoal: (Int) -> Unit = {},
+    /** The watch's calorie goal; null follows the steps goal. */
+    val setEnergyGoal: (Int?) -> Unit = {},
     val setWeightGoal: (Double?) -> Unit = {},
     val setHeight: (Int) -> Unit = {},
     val setBirthDate: (LocalDate) -> Unit = {},
@@ -102,10 +101,12 @@ fun MeTab() {
     val update by model.updates.state.collectAsState()
     MeContent(
         MeView(
-            user = model.session?.user.orEmpty(),
-            server = model.session?.address?.let { runCatching { URI(it).host }.getOrNull() }.orEmpty(),
+            user = model.user,
+            server = runCatching { URI(model.address).host }.getOrNull().orEmpty(),
             stepsGoal = model.stepsGoal,
             sleepGoalMin = model.sleepGoalMin,
+            energyGoal = model.energyGoal,
+            energyGoalSet = model.energyGoalSet,
             heightCm = model.heightCm,
             birthYear = model.birthYear,
             birthDate = model.birthDate,
@@ -119,6 +120,7 @@ fun MeTab() {
         MeActions(
             setStepsGoal = model::changeStepsGoal,
             setSleepGoal = model::changeSleepGoal,
+            setEnergyGoal = model::changeEnergyGoal,
             setWeightGoal = model::changeWeightGoal,
             setHeight = model::changeHeight,
             setBirthDate = model::changeBirthDate,
@@ -141,15 +143,16 @@ fun updateRow(state: UpdateState): Pair<String, Boolean> = when (state) {
 }
 
 /** Which row is being changed, so its picker is up. */
-private enum class Editing { STEPS, SLEEP, WEIGHT, SEX, BIRTHDAY, HEIGHT }
+private enum class Editing { STEPS, ENERGY, SLEEP, WEIGHT, SEX, BIRTHDAY, HEIGHT }
 
 @Composable
 fun MeContent(v: MeView, a: MeActions = MeActions()) {
     var editing by rememberSaveable { mutableStateOf<Editing?>(null) }
     val age = ageOf(v.birthYear, v.birthDate, v.today)
     Page(false, {}) {
+        item { Box(Modifier.padding(start = 2.dp, top = 15.dp)) { AppTile(30.dp) } }
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(60.dp).clip(CircleShape).background(colors.accent), Alignment.Center) {
                     Text(v.user.take(1).uppercase().ifEmpty { "?" }, style = Type.heading, color = Color.White)
                 }
@@ -165,6 +168,10 @@ fun MeContent(v: MeView, a: MeActions = MeActions()) {
             RowsCard {
                 ValueRow("Steps", count(v.stepsGoal.toDouble()), colors.steps) { editing = Editing.STEPS }
                 RowDivider()
+                if (v.energyGoal > 0) {
+                    ValueRow("Calories", "${count(v.energyGoal.toDouble())} kcal", colors.energy) { editing = Editing.ENERGY }
+                    RowDivider()
+                }
                 ValueRow("Sleep", hm(v.sleepGoalMin.toDouble()), colors.sleep) { editing = Editing.SLEEP }
                 RowDivider()
                 ValueRow("Weight", v.weightGoal?.let { String.format(Locale.ENGLISH, "%.1f kg", it) } ?: DASH, colors.weight) { editing = Editing.WEIGHT }
@@ -218,6 +225,11 @@ fun MeContent(v: MeView, a: MeActions = MeActions()) {
     val done = { editing = null }
     when (editing) {
         Editing.STEPS -> NumberPicker("Steps", v.stepsGoal, 2_000..30_000, 500, colors.steps, { count(it.toDouble()) }, done) { a.setStepsGoal(it) }
+        // Cleared, it follows the steps goal again: what walking it burns.
+        Editing.ENERGY -> NumberPicker(
+            "Calories", v.energyGoal, ENERGY_GOALS, 10, colors.energy, { "${count(it.toDouble())} kcal" }, done,
+            clear = if (v.energyGoalSet) ({ a.setEnergyGoal(null) }) else null,
+        ) { a.setEnergyGoal(it) }
         Editing.SLEEP -> NumberPicker("Sleep", v.sleepGoalMin, 300..600, 15, colors.sleep, { hm(it.toDouble()) }, done) { a.setSleepGoal(it) }
         Editing.WEIGHT -> {
             val start = ((v.weightGoal ?: v.latestKg?.let { Math.round(it * 2) / 2.0 } ?: 70.0) * 10).toInt()
@@ -241,7 +253,7 @@ private fun ValueRow(label: String, value: String, color: Color = colors.text, o
     }
 }
 
-/** A figure to pick: shown large, set with a slider, nudged by a step either way. */
+/** A figure to pick: shown large, set with a slider, nudged by a step either way; [clear] at the heading's end when it can go. */
 @Composable
 private fun NumberPicker(
     title: String,
@@ -255,73 +267,55 @@ private fun NumberPicker(
     save: (Int) -> Unit,
 ) {
     var value by rememberSaveable { mutableIntStateOf(initial.coerceIn(range)) }
+    Sheet(close) {
+        NumberBody(title, value, { value = it }, range, step, color, format, close, clear?.let { { it(); close() } }) {
+            save(value)
+            close()
+        }
+    }
+}
+
+/** What [NumberPicker] shows, apart from its window, so a preview can draw it. */
+@Composable
+internal fun NumberBody(
+    title: String,
+    value: Int,
+    set: (Int) -> Unit,
+    range: IntRange,
+    step: Int,
+    color: Color,
+    format: (Int) -> String,
+    close: () -> Unit,
+    clear: (() -> Unit)? = null,
+    done: () -> Unit,
+) {
     fun snap(v: Int) = (Math.round(v / step.toDouble()) * step).toInt().coerceIn(range.first, range.last)
-    AlertDialog(
-        onDismissRequest = close,
-        containerColor = colors.card,
-        title = { Text(title, style = Type.heading, color = colors.text) },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(format(value), style = Type.big, color = color)
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ value = snap(value - step) }) { Icon(Icons.Filled.Remove, "Less", tint = colors.muted) }
-                    Slider(
-                        value.toFloat(),
-                        { value = snap(it.toInt()) },
-                        Modifier.weight(1f),
-                        valueRange = range.first.toFloat()..range.last.toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color, inactiveTrackColor = colors.card2),
-                    )
-                    IconButton({ value = snap(value + step) }) { Icon(Icons.Filled.Add, "More", tint = colors.muted) }
-                }
+    SheetBody(
+        title,
+        listOf(cancel(close), SheetButton("Done", PillTone.MAIN, onClick = done)),
+        action = clear?.let { { SmallAction("Clear", colors.bad, onClick = it) } },
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(format(value), style = Type.big, color = color)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ set(snap(value - step)) }) { Icon(Icons.Filled.Remove, "Less", tint = colors.muted) }
+                Slider(
+                    value.toFloat(),
+                    { set(snap(it.toInt())) },
+                    Modifier.weight(1f),
+                    valueRange = range.first.toFloat()..range.last.toFloat(),
+                    colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color, inactiveTrackColor = colors.card2),
+                )
+                IconButton({ set(snap(value + step)) }) { Icon(Icons.Filled.Add, "More", tint = colors.muted) }
             }
-        },
-        confirmButton = {
-            TextButton({
-                save(value)
-                close()
-            }) { Text("Done", style = Type.cardTitle, color = colors.accent) }
-        },
-        dismissButton = {
-            Row {
-                if (clear != null) {
-                    TextButton({
-                        clear()
-                        close()
-                    }) { Text("Clear", style = Type.cardTitle, color = colors.bad) }
-                }
-                TextButton(close) { Text("Cancel", style = Type.cardTitle, color = colors.muted) }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
 private fun SexPicker(current: Sex?, close: () -> Unit, save: (Sex) -> Unit) {
-    AlertDialog(
-        onDismissRequest = close,
-        containerColor = colors.card,
-        title = { Text("Sex", style = Type.heading, color = colors.text) },
-        text = {
-            Column {
-                listOf(Sex.MALE to "Male", Sex.FEMALE to "Female").forEach { (sex, label) ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(CircleShape).clickable {
-                            save(sex)
-                            close()
-                        }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(current == sex, null, colors = RadioButtonDefaults.colors(selectedColor = colors.accent))
-                        Spacer(Modifier.width(8.dp))
-                        Text(label, style = Type.body, color = colors.text)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(close) { Text("Cancel", style = Type.cardTitle, color = colors.muted) } },
-    )
+    PickSheet("Sex", listOf(Sex.MALE, Sex.FEMALE), current, { if (it == Sex.MALE) "Male" else "Female" }, save, close)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -332,18 +326,11 @@ private fun BirthdayPicker(current: LocalDate?, today: LocalDate, close: () -> U
         initialDisplayedMonthMillis = (current ?: today.minusYears(30)).withDayOfMonth(1).toEpochDay() * 86_400_000L,
         yearRange = 1900..today.year,
     )
-    DatePickerDialog(
-        onDismissRequest = close,
-        confirmButton = {
-            TextButton({
-                state.selectedDateMillis?.let { save(LocalDate.ofEpochDay(it / 86_400_000L)) }
-                close()
-            }, enabled = state.selectedDateMillis != null) { Text("Done", style = Type.cardTitle, color = colors.accent) }
-        },
-        dismissButton = { TextButton(close) { Text("Cancel", style = Type.cardTitle, color = colors.muted) } },
-        colors = DatePickerDefaults.colors(containerColor = colors.card),
-    ) {
-        DatePicker(state, title = null, headline = null, showModeToggle = true, colors = DatePickerDefaults.colors(containerColor = colors.card))
+    Sheet(close) {
+        DateBody(state, "Done", close, headline = false) { day ->
+            save(day)
+            close()
+        }
     }
 }
 

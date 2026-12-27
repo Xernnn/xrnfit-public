@@ -9,7 +9,7 @@ companion itself: it keeps the watch connected over Bluetooth, fetches its activ
 shows the phone's notifications and calls on it. It reads a QN-Scale body-composition scale over
 Bluetooth Low Energy too. Records go to Health Connect and to the owner's xrnhub on the home
 server, where they join the personal API. Kotlin and Jetpack Compose, Android 14 or later.
-Version 1.6.0 (build 35). AGPL-3.0, because the watch code is ported from Gadgetbridge.
+AGPL-3.0, because the watch code is ported from Gadgetbridge.
 
 Its look borrows from the three apps it replaced, in its own code and artwork; the comparison is
 [at the end](#coming-from-google-fit-mi-fitness-and-renpho).
@@ -20,8 +20,8 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
 
 | Health | Health, further down | Steps |
 | --- | --- | --- |
-| ![Health: the day's steps ring, the week's rings, and a card per measure](docs/screenshots/health.png) | ![Health: blood oxygen, stress, weight and body-fat cards, and the day by the half hour](docs/screenshots/health-cards.png) | ![Steps by week, bars in their tier colours against the goal lines](docs/screenshots/steps.png) |
-| The day's steps against the goal, the week as rings, a card per measure. | SpO₂, stress, weight and body fat, then the day by the half hour. | A week's bars in their tier colours, with the goal, silver, gold and diamond lines. |
+| ![Health: the day's steps ring with its streak, the week's rings and medals, and a card per measure](docs/screenshots/health.png) | ![Health: blood oxygen, stress, weight and body-fat cards, and the day by the half hour](docs/screenshots/health-cards.png) | ![Steps by week, bars in their tier colours against the goal lines, and the week's medal with each tier's days](docs/screenshots/steps.png) |
+| The day's steps against the goal, the week as rings, a card per measure. | SpO₂, stress, weight and body fat, then the day by the half hour. | A week's bars in their tier colours, against the goal's and the tiers' lines, and the week's medals. |
 
 | Heart rate | Sleep | Blood oxygen |
 | --- | --- | --- |
@@ -35,15 +35,20 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
 
 | Devices | Watch | Me |
 | --- | --- | --- |
-| ![Devices: the watch, the scale, the hub and Health Connect](docs/screenshots/devices.png) | ![The watch's page: battery, heart-rate interval, notifications](docs/screenshots/watch.png) | ![Me: goals, sex, birthday and height, and what the hub holds](docs/screenshots/me.png) |
-| The watch, the scale, the hub and Health Connect, each with its state. | Battery, the heart-rate interval, and which apps notify the watch. | Goals, and the profile the scale's body fat needs. |
+| ![Devices: the watch, the scale, the hub and Health Connect](docs/screenshots/devices.png) | ![The watch's page: battery, days left, last sync and its own steps, its faces, and rows for the rest](docs/screenshots/watch.png) | ![Me: goals for steps, calories, sleep and weight, sex, birthday and height, and what the hub holds](docs/screenshots/me.png) |
+| The watch, the scale, the hub and Health Connect, each with its state. | Its battery and steps, its faces, and a row for each of its settings. | Goals, and the profile the scale's body fat needs. |
+
+| Faces | Widgets | A year |
+| --- | --- | --- |
+| ![Faces: eight watch faces of xrnfit's own, the one on the watch ringed](docs/screenshots/faces.png) | ![Four widgets: the steps ring, the count with the week's bars, the ring with the week's bars, and the count with the week's rings](docs/screenshots/widgets.png) | ![A year's recap: its steps, days by colour, best day and month, and longest runs](docs/screenshots/recap.png) |
+| xrnfit's own faces for the watch, coloured by the day's steps. | The four on the home screen, here in dark mode. | The Year tab's recap of a year of steps. |
 
 ## What it does
 
 - **Health.** The xrnfit tile up top, a dot for the watch's sync (green, amber after 90 minutes,
   grey when it's away), and a day chooser: Today, Yesterday, then each day before, by the arrows
   or a swipe. The day's steps ring against the goal, laps and all, what it still needs for the
-  next tier ("1,840 to Gold"), with the streak of days on goal beside it. Its week, Monday to
+  next tier ("1,840 to" and that tier's medal; tiers are shown by colour, never named), with the streak of days on goal beside it. Its week, Monday to
   Sunday, as rings with each tier's days as small medals, a tap on one picking that day, the arrows
   going a week back. A card each for heart rate
   (hour by hour), sleep (by stage), distance and active energy (the week as bars), blood oxygen,
@@ -51,12 +56,23 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
   the last 7 days against the 4 weeks before, and opens its page. Then the day by the half hour.
 - **Step tiers.** A day's steps are blue short of the goal, bronze past it, silver at one and a half
   times it, gold at twice it, diamond at two and a half times it and master at three times it
-  (glossy black with white sparks), on every ring and bar: the hero ring, the week's rings, the
-  steps bars on every tab, and each half hour of a day by the steps so far. Only gold, diamond and
-  master days are ticked. The steps bars draw the silver, gold, diamond and master lines beside the
+  (garnet), shown by colour only, on every ring and bar: the hero ring (with a rim from the goal on
+  and dots, then stars, round it the higher the day), the week's rings (an outer ring filling from
+  the goal to three times it), the steps bars on every tab, and each half hour of a day by the steps
+  so far. Gold, diamond and master bars are ticked. The day chooser drops down the month as rings. The steps bars draw the silver, gold, diamond and master lines beside the
   goal's when a bar reaches them. The Steps Week, Month, Year and All tabs show the period's own
   medal (from its average day, with what that day still needs for the next tier), each tier's days
-  as a row of medals, and the period before's medal and counts in grey.
+  as a row of medals, and the period before's medal and counts in grey, then a streak a colour,
+  the five side by side (the run of days at it or higher now, and the longest). Year and All show the year as a colour
+  calendar, a dot a day; the Year tab opens that year's recap (its steps, average day against the
+  year before, days by colour, best day and month, and the longest runs).
+- **Widgets.** Four on the home screen, drawn as the app draws its rings and moving with each upload:
+  today's ring, or its count with the week's bars (small), and the ring with the week's bars or the
+  count with the week's rings (wide).
+- **Records.** A notification, on the phone and the watch, when a day reaches a new colour, enters
+  the top 10 or beats the best day, figures only and with the day's medal; Sunday evening the
+  week's medals and best day, and on New Year's Eve the year. The watch's own steps goal follows
+  the next colour, so its step ring and goal buzz count toward it.
 - **Charts.** Every chart longer than a day shows one value a day (a weighing day's last weighing,
   a day's mean and range of heart rate, SpO₂ and stress, a day's total), spaced by date, across the
   card's width, with ticks that suit the stretch (weekdays and dates, the 1st/8th/15th/22nd/29th,
@@ -87,21 +103,29 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
   They read from the hub, so imported years show too. The hub's last answers are kept in the app's
   own files, so the pages show the last figures while the hub can't be reached.
 - **Devices.** The watch, the scale and the hub as cards (picture, name, state, battery, last
-  sync), and Health Connect access. The watch's page: battery and days left, Sync now, the
-  week's battery line, the heart-rate interval (Off, Smart, 1, 10 or 30 minutes), advanced sleep
+  sync), and Health Connect access. The watch's page: battery, days left, the last
+  sync and its own steps, Sync now, its faces, then a row for each of the rest: health monitoring,
+  which has the heart-rate interval (Off, Smart, 1, 10 or 30 minutes), advanced sleep
   monitoring (the watch tells REM apart only with it on), the high and low heart-rate alerts that
   make the watch buzz (Off, 100 to 150 bpm; Off, 40 to 50 bpm), blood oxygen measuring (off, in
   sleep or all day) and all-day stress measuring, the watch's alarms (time, days, on or off; up to
-  the ten it holds), notifications
+  the ten it holds; xrnclk, the clock app, can have its own ring there too), its faces (each with its picture: the one showing large, a tap shows or deletes
+  another, Add puts a face file on it; eight faces of xrnfit's own come with the app, in a
+  gallery (All) where a tap puts one on and shows it, coloured by the day's steps and showing
+  xrnfit's count, which goes to the watch with the weather: docs/watch-faces.md), the
+  weather at a place picked by name (from the hub, which has it from Open-Meteo), Get up (Off, or
+  30 to 90 minutes; 50 at first) and the calendars it stays quiet during,
+  the watch's own menu (each entry shown or taken out, and dragged into place), notifications
   (on or off; "Only apps I pick", off at first, after which a new app stays off the watch until
   switched on; then app by app with today's count, every app switched the other way from a new one
-  staying listed so it can be switched back), call alerts, a log, and the firmware; setting
-  up and forgetting it are in its menu. The hub's page: where it is, the last send, and today's
+  staying listed so it can be switched back; a tap on an app opens the kinds of its notifications
+  seen so far, each with a switch) and call alerts. Device has the week's battery line, the firmware, a log and
+  Set up again; Forget watch is at the page's foot. The hub's page: where it is, the last send, and today's
   records by kind; "Send all again" is in its menu, for mending the hub. Sending is automatic.
 - **Setting up the watch.** Pair it in Android's Bluetooth settings first. The set-up card on the
   watch's page lists the bonded watches; pick one and give its auth key (32 hex digits, from the
   watch's old vendor app, see below). The key is kept sealed with an Android Keystore key.
-- **Me.** Goals for steps, sleep and weight. Sex, birthday and height, which the scale needs for
+- **Me.** Goals for steps, calories (the watch's ring; what walking the steps goal burns, unless set), sleep and weight. Sex, birthday and height, which the scale needs for
   its body fat. Each row opens a picker. **Update** installs a new build from the hub on a tap (see
   "Updates" below).
 - **Weigh in** (the weight card, the weight page, or the scale's card) opens a sheet over the page:
@@ -122,6 +146,11 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
   after each round with the watch and after each weighing; one asked for while another runs goes
   after it. A deleted record is deleted on the hub too. The watch's stress, which Health Connect has
   no type for, waits in a small queue in the app and goes straight to the hub.
+- **Removing a wrong sleep.** A night or nap the watch made up goes with Remove night or Remove nap
+  in the Sleep page's ⋮ menu, after a question, with ten seconds to undo it. It goes from the hub
+  and from Health Connect, and doesn't come back when the watch sends the file again, everything is
+  sent again, or the app is reinstalled. A night that only began like it (30 minutes or more longer)
+  is kept.
 - **The watch.** A foreground service keeps it connected over Bluetooth and reconnects after a
   drop, waiting longer each time up to 15 minutes while the watch is away (a link that drops within
   a minute of connecting doesn't start the wait over), and trying at once on unlock, on Sync now,
@@ -142,6 +171,20 @@ Drawn from made-up data with `android preview render` (`ui/Previews.kt`), at pho
 - **Notifications and calls on the watch.** Notifications use Gadgetbridge's default rules (no
   ongoing, silent, media or summary ones, none while the phone's screen is on); dismissing works
   both ways. A ringing phone shows the caller; the watch can reject the call or mute it.
+- **Find phone** on the watch rings the phone with its alarm sound, on silent too, at the alarm
+  volume's loudest (put back after). A tap on its notification or the watch's own stop ends it, else
+  a minute does.
+- **Find watch**, in the watch page's ⋮ menu while it's connected, makes the watch buzz until Stop
+  there or on the watch.
+- **The watch's battery.** One notification in the evening when it won't last to 8:00 at the rate it
+  falls, with when it runs out, and one when it's full on the charger.
+- **Get up.** After 50 minutes without a walk (20 steps within a minute or two; the phone's count or
+  the watch's) the watch buzzes with "Get up" and the minutes sat. Only from 9:00 to 21:00, with the
+  watch worn and its wearer awake, and not in Do Not Disturb, a call, or a timed event of a
+  calendar picked under Quiet during, nor within five minutes of one (until any is picked, the
+  calendars named like work or study). It asks the watch for its minutes first, so a walk
+  without the phone counts, and anything it can't find out is no buzz. It goes off the watch once
+  xrnfit sees a walk.
 - **Music on the watch.** The watch's music screen shows what the phone is playing (title, artist,
   position, playing or paused) and its play, pause, previous, next and volume buttons control the
   phone's player, read through the notification listener's media access (no other permission).
@@ -180,6 +223,7 @@ the phone counted more (a day the watch stayed in the drawer is the phone's).
 ./gradlew :app:testDebugUnitTest      # the JVM tests (below)
 python3 -m unittest tools/test_import_history.py   # the history importer, on made-up exports
 python3 -m unittest tools/test_make_samples.py     # the made-up test files are what tools/make_samples.py writes
+python3 -m unittest tools/watchface/test_make_faces.py   # xrnfit's watch faces (needs Pillow; docs/watch-faces.md)
 ANDROID_USER_HOME=$HOME/.android ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release.apk
 python3 scripts/release.py --check   # everything a release checks, short of publishing
 python3 -m unittest scripts/test_release.py
@@ -227,7 +271,7 @@ Devices shows a Battery saver row whose Allow opens that page. If
 HyperOS kills the watch service, the hourly upload job, when HyperOS lets it run, starts the service
 again (Android allows a foreground service from the background here because of the scale's
 companion pairing). Four starts in a row that don't hold, an hour, two and four apart, and it
-waits until the app is opened; the Watch page's history shows each one.
+waits until the app is opened; the watch's log (Watch page, Device, Log) shows each one.
 
 ## Limits
 
@@ -239,7 +283,7 @@ waits until the app is opened; the Watch page's history shows each one.
 - No workouts, GPS or routes, and no data from other apps beyond what Health Connect holds.
 - Call alerts on a real call and starting after a reboot haven't been tried yet
   ([docs/status.md](docs/status.md)). A day and a night with the link in the background is checked.
-- The watch's weather and some other requests go unanswered; it doesn't seem to mind.
+- Some of the watch's own requests go unanswered; it doesn't seem to mind.
 
 ## Server
 
@@ -284,11 +328,19 @@ It signs in from a netrc file (`--netrc`; by default the login keyring's copy in
   `body_metrics.py`, MIT), as openScale uses them (`RenphoBodyComposition`); the profile frame
   follows the same project's `build_user_profile_command`. Visceral fat is bodymiscale's rating
   (https://github.com/dckiller51/bodymiscale, GPL-3.0) and metabolic age the Mi Fit formula.
+- The weather, and the day's count for the faces with it, go to the watch with the messages of
+  Gadgetbridge's XiaomiWeatherService and wear_weather.proto.
+- Watch faces are put on the watch as Gadgetbridge's XiaomiWatchfaceService does (same commit),
+  one part at a time as Gadgetbridge PR 7456 found the watch needs. xrnfit's own faces are compiled
+  by EasyFace's command-line compiler (m0tral/EasyFace), which is not part of this repository.
 - MiSans by Xiaomi, used under the MiSans font licence (free for commercial use when the software
   notes that it uses MiSans). The font files (`app/src/main/res/font`) are not covered by this
   repository's licence. https://hyperos.mi.com/font/en/
+- The phone app's numbers are a font of their own, `xrn_hand.ttf`, drawn for the xrn apps; MiSans
+  itself is unchanged.
 
 ## Docs
 
 - [docs/feature-spec.md](docs/feature-spec.md): behaviour, screen by screen
 - [docs/status.md](docs/status.md): what's tested, what isn't, what's still open
+- [docs/watch-faces.md](docs/watch-faces.md): putting faces on the watch, and making xrnfit's own

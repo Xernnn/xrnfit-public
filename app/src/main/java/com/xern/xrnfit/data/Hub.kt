@@ -8,6 +8,10 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 
 /** What can go wrong asking the hub, each with what the page does about it. */
 sealed class HubProblem(message: String) : IOException(message)
@@ -147,6 +151,25 @@ fun checkDeviceLogin(address: String, token: String) {
     }
 }
 
+/** Lets another thread end a request: its connection is cut, so a read blocked on it fails at once. */
+class Cut {
+    private var connection: HttpURLConnection? = null
+    private var cut = false
+
+    /** Before it connects: a request already cut never goes. */
+    @Synchronized
+    internal fun hold(c: HttpURLConnection) {
+        if (cut) throw Unreachable()
+        connection = c
+    }
+
+    @Synchronized
+    fun now() {
+        cut = true
+        connection?.disconnect()
+    }
+}
+
 /**
  * The hub, signed in with the session cookie a password was traded for, or with a device login
  * ([token]), which goes as `Authorization: Bearer` on every request instead.
@@ -157,7 +180,27 @@ class Hub(private val address: String, private val cookie: String, private val t
             if (token != null) setRequestProperty("Authorization", "Bearer $token") else setRequestProperty("Cookie", "$SESSION_COOKIE=$cookie")
         }
 
-    fun get(path: String): String = reaching { request(path, "GET").answer(device = token != null) }
+    fun get(path: String, cut: Cut? = null): String = reaching {
+        val connection = request(path, "GET")
+        cut?.hold(connection)
+        connection.answer(device = token != null)
+    }
+
+    /**
+     * [get] for a coroutine: cancelling the caller cuts the connection, so a request nobody waits
+     * for ends at once instead of holding a thread for its 20 s.
+     */
+    suspend fun fetch(path: String): String {
+        val cut = Cut()
+        // Not the caller's child: cut off, the read fails, and the caller is to see only its cancellation.
+        val call = CoroutineScope(Dispatchers.IO).async { get(path, cut) }
+        try {
+            return call.await()
+        } catch (e: CancellationException) {
+            cut.now()
+            throw e
+        }
+    }
 
     fun post(path: String, body: String): String = reaching {
         val connection = request(path, "POST")

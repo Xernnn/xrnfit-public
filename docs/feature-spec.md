@@ -37,6 +37,11 @@ The three apps it replaces set the look:
 - **Mi Fitness:** dark pages with a big light title, the two-column metric cards with round coloured badges and mini charts, and the Health / Devices / Me tabs.
 - **Renpho:** the weight gauge with its three change figures, and tinted cards.
 
+Every pop-up is one kind of sheet, as HyperOS draws its dialogs: a rounded card at
+the foot of the dimmed page, inset from the edges and above the keyboard, a short heading, and two
+equal pill buttons, a quiet Cancel beside the main action (red when it deletes or forgets). Choices
+are rows with a check on the one chosen, menus are rows, never a drop-down (`ui/Popups.kt`).
+
 Their names, logos and artwork stay out of the app. Reference screenshots were taken from the
 owner's phone on 2026-11-15. Every screen has a preview with made-up data (`ui/Previews.kt`,
 `android preview render "?:app" --fqn=…`).
@@ -82,9 +87,13 @@ owner's phone on 2026-11-15. Every screen has a preview with made-up data (`ui/P
 `stepTier(steps, goal)`: short of the goal is blue (the steps colour), from the goal bronze, from
 one and a half times it silver, from twice it gold, from two and a half times it diamond (icy cyan,
 `DIAMOND_TIMES`, since 1.2.0), from three times it master (`MASTER_TIMES`, round 8: the ladder's
-next half-goal rung; glossy black with a sheen, a light rim that keeps it apart from a dark card,
-and small four-point white sparks, drawn still like the others: `ui/Master.kt`). Figures and ticks
-in master's colour use `tierInk`: white on dark, black on light. The same colours on the steps ring, the week's rings, the steps bars
+next half-goal rung; garnet since 1.7.0, a gradient from ruby into deep magenta round a ring and
+down a bar, `ui/Master.kt`). Figures and ticks in master's colour use `tierInk`; the big figure is
+drawn in the gradient. The day's big ring (`HeroRing`, `ui/TierRings.kt`): an engraved track, the
+laps at full width with a soft glow under them that grows with the tier, a thin rim from the goal
+on, and round it 4 dots (1.5×), 8 dots (2×), 12 stars (2.5×) or 16 stars (3×). A day's small ring
+(`DayRing`, the week card and the month that drops down from the day chooser): the goal ring, and
+past the goal one thin ring outside it that fills from 1× to 3×, with a faint glow; no tick. The same colours on the steps ring, the week's rings, the steps bars
 on every tab of the Steps page (a month's or year's bar by its average day), the half hours of the
 Day tab and of the day's timeline (by the steps so far, `runningTiers`). Each tier has a shade for
 the dark and the light theme. Only a gold, diamond or master day gets a tick (`ticked`): on the rings, in
@@ -95,11 +104,56 @@ colours, those only when a bar reaches that high; the axis isn't stretched to sh
 **Tier summary** (`TierCard`, round 8; replaces "days on goal"): on the Steps Week, Month, Year
 and All tabs, the period's own medal, from its average day over the days with a figure
 (`tierTally`: the total against the goal times those days), with what that average day still needs
-for the next tier; the period before's medal and name in grey (not on All); then a medal per tier,
+for the next tier; the period before's medal and goal multiple in grey (not on All); then a medal per tier,
 master to none, with the period's days in it and the period before's under them in grey. No
 percentages. A picked day (or a year's month, by its average day) shows its medal and the way to
-the next tier ("1,840 to Gold") beside its figure; the Day tab the same under the count
-(`TierLine`).
+the next tier ("1,840 to" and the next medal) beside its figure; the Day tab the same under the count
+(`TierLine`). No screen names a tier: a period shows how many goals its average day walked ("2.1×").
+Year and All end in a **Best** card: the top 10 days, months and (All) years, months and years by
+their average day once they have 7 and 30 days measured; a tap opens the day, month or year.
+
+**Colour streaks** (`StreakCard`, 1.8.0; side by side since 1.9.0) under the tier summary on Week,
+Month, Year and All: the five colours in one row from 1×, each its medal, the run of days at it or
+higher now (faint at 0; an unfinished today doesn't break it, as the goal streak), and under it the
+longest ever in grey (`tierStreaks`).
+
+**Colour calendar** (`YearDots`, 1.8.0): Year shows the year as dots, a column a week, Monday on top,
+months' initials above; each day in its colour (master's garnet shades across the year), a day
+without steps in the line colour, days to come fainter. All shows a strip a year. A tap opens the day.
+
+**Year recap** (`RecapPage`, 1.8.0): a card at the top of the Year tab (medal, year, steps) opens it;
+so does the 31 December notification. The year's steps; its average day in its colour and the change
+on the year before; days by colour; best day and best month (a tap opens them); the goal streak with
+its first and last day and each colour's longest run; the colour calendar.
+
+### Records, recaps and widgets (1.8.0)
+
+After each upload, `sync/Moments.kt` asks the hub for today and this week (and once a day the ten
+best days before today) and keeps them in `TodayStore`. The watch's file for a day comes only after
+midnight, so the hub's today is the phone's count until then: the watch service also reads the
+watch's own count live (8/45, 8/47, 8/46; after each fetch round, as the Watch page opens and every
+ten minutes while connected) and keeps it there, and today's figure everywhere (Health, the Steps
+page's Day, the widgets, the records, the watch's goal and its faces' count) is the hub's but never
+fewer than the watch's own (`todaySteps`; docs/watch-faces.md). Then:
+- **Widgets** (four since 1.9.0, `widget/Picture.kt`'s `Look`), each on the layout's card with the
+  home screen's own corners, dark or light with the phone, drawn at the cell's own size (the upright
+  one of the sizes the home screen gives, `pictureSize`) so nothing is shrunk to fit:
+  - small, Steps ring: today's big ring filling the card, the count and "1,840 to" and the next medal;
+  - small, Steps and week: today's medal and count on top, the week's bars in their colours under them;
+  - wide, Steps ring and week: the ring at full height, the week's bars beside it;
+  - wide, Steps and week rings: today's medal and a large count, the week's rings across the card.
+  The bars have no goal line: the colour says it. A tap opens Health. Midnight puts them back to 0.
+- **Records** (channel "Records"), once a day each: a new colour (one alert for the highest when an
+  hour passed two), entering the top 10 ("#4", once there are 10 days to rank against) and beating
+  the best day ("Best", in place of "#1"). Title the day's steps, text "2×", "#4" or "Best", the
+  medal as the picture.
+- **Recaps** (channel "Recaps"): Sunday from 20:00 the week ("7–13 Dec", its medals with their days
+  and its best day; opens Steps on the Week tab); 31 December from 20:00 the year (its steps; opens
+  its recap).
+- **The watch:** the same alerts, each colour from its own made-up app whose icon is the colour's
+  medal; and the steps goal (Watch page, Steps goal: Your goal or Next colour, the default), the
+  next colour's start, 3× once there, back to the goal at midnight, sent when it changes.
+- **The hub** gets the steps goal (`POST /api/health/goals`) when it changes, for the laptop's bar.
 
 ### Going to a date
 
@@ -153,6 +207,24 @@ time: the 02:00 hour is empty in October and holds both of its passes in April.
   hours and starting between 06:00 and 18:00: a nap with the watch off overnight) is left out
   (`bedtimeNightOf`, round 8). Fewer than three nights: a dash. Fewer than eight: one column of
   however many there are. Past an hour (irregular in the sleep-regularity studies): amber.
+
+## Removing a wrong sleep
+
+- Night tab, ⋮: Remove night, or Remove nap with a nap tapped; "Remove this nap?" with its times,
+  then "Sleep removed" with Undo for ten seconds. Hidden at once on the Health and Sleep pages.
+- `sync/RemovedSleeps.kt` keeps each for good (source, start, end) in `removed-sleeps.json`, which
+  Forget watch and signing out leave. Nothing else happens until Undo's time is up; then the next
+  upload deletes it on the hub (`POST /api/health/delete`) and xrnfit's own record of it in Health
+  Connect. Offline, or with the app stopped, a later upload does.
+- A sleep is the removed one when it is from the same source, starts within a minute of it and ends
+  less than about 30 minutes past it. So a wrong 22:50 to 23:10 that is 22:50 to 06:40 by morning is
+  kept, and so is another nap minutes later.
+- It is left out when a watch file is written (its heart rate is kept), and when Health Connect's
+  records are sent, also those another app holds, which xrnfit can't delete.
+- For a reinstall, xrnfit leaves a marker in Health Connect, which outlives the app: a sleep of one
+  minute awake at the start, noted `xrnfit-removed:<start>:<end>:<source>`. It never goes to the hub
+  and is read back once, after an install. Another app that reads sleep would see it as a minute awake.
+- Once Undo's time is up there is no way back in the app.
 
 ## Weight (0.8.0)
 
@@ -209,23 +281,104 @@ the app with a result unanswered posts the usual Save / Not me notification.
   or Android saves battery on xrnfit (`isIgnoringBatteryOptimizations` false). Battery saver's Allow
   opens HyperOS's battery saver page for xrnfit ("No restrictions"), else Android's list.
 
-**Watch page:** picture, name, state; battery, days left, last sync; Sync now. Then Battery (the
-week's line), Heart rate (Off, Smart, 1, 10, 30 min) and Advanced sleep (the watch's advanced
-monitoring, shown once the watch has reported it; 1.3.1), High alert (Off, 100–150 bpm in tens)
-and Low alert (Off, 40, 45, 50 bpm), the watch's heart-rate alerts, picked from a menu and sent with
-the rest of the heart-rate setting on the next connect (round 5), Monitoring (Blood oxygen: Off,
-Sleep or All day as the watch offers them, or one switch for all day on a watch with the plain
-switch; Stress: all day on or off; each shown once the watch has reported it; round 7), Alarms
-(time, days and a switch each; a tap opens the clock and the weekday letters, with Delete; Add
-alarm while the watch has room; sent on the next connect as edits, deletions and new alarms (so a
-full watch has room for one added with a deletion), kept for the next connect unless every new
-alarm was answered, then read back; round 7), Notifications (on the watch; "Only apps I
-pick", off at first: on, a new app stays off the watch until switched on, and turning it either way
-leaves every listed app's switch as it was; then app by app with today's count: the 12 apps that
-notified it last, or with "Only apps I pick" tried to, newest first, then every app switched the
-other way from a new one, so its switch can always be turned back), Calls (call alerts), Log (today's events,
-earlier ones folded), Device (firmware, Bluetooth). Set up again and Forget watch are in the ⋮ menu;
-the set-up card shows by itself until a watch is set up.
+**Watch page** (laid out as Mi Fitness's device page): picture, name, state; battery, days left,
+last sync and, once a round has had them today, its own steps (its minute files' count for the day);
+Sync now. Then Faces (while connected; one row of the gallery's tiles, all in the
+watch's shape and size: the face showing first, ringed and marked Showing, then the others; xrnfit's
+by their own files' pictures, as the gallery has them, any other face by the picture kept for it, and
+a face with none (the watch's built-in ones) as a quiet tile with the add-photo mark; names without
+"xrnfit "; a tap offering Show, Picture (1.11.0: a file of the same face or a photo, framed by hand
+since 1.16.3; not for xrnfit's) and, for one
+the watch lets go, Delete after a question; then Add: a face file from the phone, checked and confirmed, goes up one part at a time
+with its progress on the tile, keeping the picture the file carries; every face has a picture;
+docs/watch-faces.md; 1.12.0: xrnfit's count for the day goes to the watch with the weather, as
+its air quality's figure, the one kind of number a face can read that the phone sets, and xrnfit's
+faces show that rather than the watch's own count; since 1.18.1 within a minute or
+two during a walk, counted on the phone without waiting for the hub). Then short rows: Health monitoring,
+Notifications (Off, On, or how many apps go), Alarms ("2 on" or Off, once the watch has listed
+them) and Watch menu (once the watch has listed its menu), each opening a page of its own; Steps
+goal, Get up and Weather, each picked in a sheet, and under Get up, unless it is off, Quiet during
+("Work", "2 calendars" or None), a page of its own; Device (its firmware), a page of its own; and Forget
+watch at the foot, after a question. The set-up card shows by itself until a watch is set up.
+
+- **Health monitoring:** Heart rate (Off, Smart, 1, 10, 30 min); High alert (Off, 100–150 bpm in
+  tens) and Low alert (Off, 40, 45, 50 bpm), the watch's heart-rate alerts, picked from a sheet and
+  sent with the rest of the heart-rate setting on the next connect (round 5); Advanced sleep (the
+  watch's advanced monitoring, shown once the watch has reported it; 1.3.1); Blood oxygen (Off,
+  Sleep or All day as the watch offers them, or one switch for all day on a watch with the plain
+  switch) and Stress (all day on or off), each shown once the watch has reported it (round 7).
+- **Notifications:** on the watch; "Only apps I pick", off at first: on, a new app stays off the
+  watch until switched on, and turning it either way leaves every listed app's switch as it was;
+  then app by app with today's count: the 12 apps that notified it last, or with "Only apps I pick"
+  tried to, newest first, then every app switched the other way from a new one, so its switch can
+  always be turned back. A tap on an app opens the kinds of its notifications seen so far (Android's
+  channels, a chat app's conversations as the one they belong to), by the app's own names or the id
+  of one without, each with a switch: a new kind goes to the watch as its app does, and an app
+  switched off sends none. At most 24 kinds an app and 40 apps are kept, never dropping a kind
+  switched off (`watch/NoteKinds.kt`). Calls (call alerts).
+- **Alarms:** time, days and a switch each; a tap opens the clock and the weekday letters, with
+  Delete; Add alarm while the watch has room; sent on the next connect as edits, deletions and new
+  alarms (so a full watch has room for one added with a deletion), kept for the next connect unless
+  every new alarm was answered, then read back (round 7). **Alarms lent to the clock app**: xrnclk
+  asks for up to six moments (`watch/LentAlarmsProvider.kt`, behind a permission granted by that
+  app's certificate) and they become one-time alarms on the watch, sent after the owner's in the
+  same round. This page leaves them out, and they count off the room it shows. An alarm of the
+  owner's that rings at such a moment anyway is enough, and is never changed or deleted. One not
+  asked for any more is deleted, but not within 15 minutes of its time, when it may be ringing. The
+  answer says whether the watch is near (connected, off its charger, with battery) and which of the
+  moments it was last seen to hold, so xrnclk only stays silent for one the watch really has.
+- **Watch menu:** the watch's own menu (its display items, 2/29 read and 2/30 set), its entries by
+  the watch's own names in the watch's order, each with a switch (none for Settings, which can't be
+  taken out) and a handle to drag it by; More's entries under a More title, and a drag across the
+  title moves one in or out. The rows make room as a dragged one passes their middle, and the page
+  scrolls when it nears an end. A tap on an entry offers Move up, Move down, and Into More or Out of
+  More. Each change goes to the watch at once, the whole list: the menu's entries, then More's.
+- **Steps goal:** Your goal, or Next colour: the next colour's start, raised as each is reached
+  (1.8.0).
+- **Find phone** (`watch/FindPhone.kt`): the watch's 2/17 rings the phone as an alarm, so silent mode
+  doesn't keep it quiet: the phone's alarm sound over and over, the alarm volume at its loudest and
+  put back after. Its notification's tap, Stop or a swipe ends it, as does the watch, else a minute;
+  ended on the phone, the watch is told (2/17, findDevice 1). It rings on if the link drops. Do Not
+  Disturb with alarms not allowed still keeps it quiet.
+- **Find watch** (`watch/FindWatch.kt`): in the page's ⋮ menu while connected and no face is going up;
+  the watch buzzes (2/18) until Stop, which stands in the menu's place, or until it's stopped on the
+  watch. A link that drops meanwhile says stop as it comes back; a face put on the watch stops it.
+- **Battery notices** (`watch/BatteryNotes.kt`), on the phone, one channel "Watch battery":
+  - Low: "Watch 9%", "Until 05:00". Once an evening, from 20:00 to midnight, when the rate since the
+    last charge (the page's days left) empties it before 8:00; with no rate yet, at 10 % or less.
+    Never while it charges, and gone once it does.
+  - Full: "Watch 100%", "Charged". Once a charge (told again only after it has been below 95 %), and
+    gone once it falls below 100.
+- **Get up:** Off, 30, 45, 50 (the default), 60 or 90 min without a walk before the watch buzzes
+  ("Get up", "52 min"). `watch/GetUp.kt` decides, one function (`next`) from what is known:
+  - A walk is 20 steps in a minute or in two side by side: the later of the phone's last own record
+    and the watch's minutes. When the time has passed by what is known, one round fetches the
+    watch's minutes and it is decided again; never on the phone's word alone. A round for the same
+    sitting comes at most once in the time picked.
+  - The watch's minutes must reach within 5 minutes of now, with a heart rate within its interval and
+    a quarter hour. A longer time without one was off the wrist, and the count starts after it.
+    With the heart-rate interval off there is no buzz.
+  - The watch is asked whether it is worn, asleep or charging (2/78). If it doesn't answer, a heart
+    rate more than 5 above the watch's resting one is awake.
+  - 9:00 to 21:00 on the phone's clock; not in Do Not Disturb, a call or while a face goes up.
+  - Not in a timed event of a quiet calendar, from 5 minutes before it to 5 after, by the hub's
+    `GET /api/v1/calendar` for today and tomorrow. It isn't asked through the pages' store, which
+    keeps answers on disk: only each event's start, end and calendar are read, held in memory. No
+    answer, no buzz; with no calendar quiet the hub isn't asked and holds nothing back.
+  - **Quiet during** lists the hub's calendars with a switch each, read as it opens; the last known
+    names stay on the phone, so it opens offline. Until one is switched, a calendar is quiet when its
+    name has one of these as a whole word: work, class(es), lecture(s), uni, university, school,
+    meeting(s), exam(s). After that exactly those switched on are, and a new calendar isn't.
+    Switching one ends a wait for an event.
+  - The next buzz is the same time later at the soonest, over restarts too, and a restart of the
+    service counts from its start. The wait is an alarm that needs no permission.
+- **Weather** (1.12.0): a place searched by name through the hub, or Off; the watch gets the hub's
+  weather there, now, by the day and by the hour; a sheet opens with the field and the keyboard up
+  and the places under the field as it's typed in, with the search's progress, "No places" and
+  "Can't reach the server"; the row shows a place picked at once and the watch gets it before its
+  forecast comes.
+- **Device:** Battery (the week's line), Firmware, Bluetooth, Log (today's events, earlier ones by
+  day) and Set up again (the set-up card).
 
 **Hub page:** its tile, the server, the user, the last send; today's records by kind. "Send all
 again" (forget Health Connect's changes token and send everything) is in the ⋮ menu.
@@ -233,7 +386,10 @@ again" (forget Health Connect's changes token and send everything) is in the ⋮
 ## Me
 
 - The name and the server, nothing else.
-- **Goals:** steps, sleep, weight. No active-minutes or energy goal: nothing showed them.
+- **Goals:** steps, calories, sleep, weight. Calories is the watch's calorie ring's goal (kcal
+  from moving): unless set, what walking the steps goal burns, at the kilocalories a step of the
+  last two weeks' days (0.04 a step without three such days); Clear goes back to that. No
+  active-minutes goal: nothing shows one.
 - **About you:** sex, birthday (with the age) and height: what the scale's body fat needs. An
   owner who gave only the year of birth keeps it until a birthday is picked.
 - Each row opens a picker: a slider with − and + for figures, a calendar for the birthday.
@@ -325,7 +481,7 @@ again" (forget Health Connect's changes token and send everything) is in the ⋮
 - **Phone:**
   - Health Connect holds the records, written by xrnfit (and by Gadgetbridge before 2026-11-16).
   - xrnfit's own files hold the sign-in (the session or the device login, sealed with a Keystore
-    key), the changes token and a full read's cursors, weighings and deletions not yet on the hub,
+    key), the changes token and a full read's cursors, the sleeps removed by hand, weighings and deletions not yet on the hub,
     the watch's stress not yet sent, the list of watch files not yet written to Health Connect,
     the hub's last answers for the pages (`pages/`, at most 200, deleted on signing out), the
     watch's battery and link log for a week (with the name of each app that notified it), and a

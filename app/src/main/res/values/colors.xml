@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's card colour (Theme.kt), behind the home-screen widgets. -->
+    <color name="widget_card">#FFFFFFFF</color>
+</resources>
